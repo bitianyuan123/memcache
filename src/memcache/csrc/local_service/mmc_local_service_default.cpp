@@ -30,10 +30,10 @@ MmcLocalServiceDefault::~MmcLocalServiceDefault()
 
 Result MmcLocalServiceDefault::Start(const mmc_local_service_config_t &config)
 {
-    MMC_LOG_INFO("Starting meta service " << name_);
+    MMC_LOG_TRACE("Starting meta service " << name_);
     std::lock_guard<std::mutex> guard(mutex_);
     if (started_) {
-        MMC_LOG_INFO("MetaService " << name_ << " already started");
+        MMC_LOG_TRACE("MetaService " << name_ << " already started");
         return MMC_OK;
     }
 
@@ -80,18 +80,17 @@ Result MmcLocalServiceDefault::Start(const mmc_local_service_config_t &config)
         metaNetClient_->Stop();
         return MMC_ERROR;
     }
-    metaNetClient_->RegisterRetryHandler(
-        std::bind(&MmcLocalServiceDefault::RegisterBm, this),
-        std::bind(&MmcLocalServiceDefault::UpdateMetaBackup, this, std::placeholders::_1, std::placeholders::_2,
-                  std::placeholders::_3),
-        std::bind(&MmcLocalServiceDefault::CopyBlob, this, std::placeholders::_1, std::placeholders::_2,
-                  std::placeholders::_3));
+    metaNetClient_->RegisterRetryHandler(std::bind(&MmcLocalServiceDefault::RegisterBm, this),
+                                         std::bind(&MmcLocalServiceDefault::UpdateMetaBackup, this,
+                                                   std::placeholders::_1, std::placeholders::_2, std::placeholders::_3),
+                                         std::bind(&MmcLocalServiceDefault::CopyBlob, this, std::placeholders::_1,
+                                                   std::placeholders::_2, std::placeholders::_3));
     started_ = true;
     if (options_.dynamicConfigEnable && options_.configFilePath[0] != '\0') {
         StartConfigPolling();
     }
-    MMC_LOG_INFO("Started LocalService (" << name_ << ") server " << options_.discoveryURL
-                                          << ", rank: " << options_.rankId);
+    MMC_LOG_TRACE("Started LocalService (" << name_ << ") server " << options_.discoveryURL
+                                           << ", rank: " << options_.rankId);
     return MMC_OK;
 }
 
@@ -110,8 +109,8 @@ void MmcLocalServiceDefault::Stop()
     }
     std::lock_guard<std::mutex> guardBlob(blobMutex_);
     blobMap_.clear();
-    MMC_LOG_INFO("Stop MmcClientDefault (" << name_ << ") server " << options_.discoveryURL
-                                           << ", rank: " << options_.rankId);
+    MMC_LOG_TRACE("Stop MmcClientDefault (" << name_ << ") server " << options_.discoveryURL
+                                            << ", rank: " << options_.rankId);
     started_ = false;
 }
 
@@ -209,7 +208,7 @@ Result MmcLocalServiceDefault::RegisterBm()
     lockGuard.unlock();
     MMC_RETURN_ERROR(SyncCallMeta(req, resp, TIMEOUT_THIRTY), "bm register failed, bmRankId=" << req.rank_);
     MMC_RETURN_ERROR(resp.ret_, "bm register failed, bmRankId=" << req.rank_ << ", retCode=" << resp.ret_);
-    MMC_LOG_INFO("bm register succeed, bmRankId=" << req.rank_ << ", type num=" << req.mediaType_.size());
+    MMC_LOG_TRACE("bm register succeed, bmRankId=" << req.rank_ << ", type num=" << req.mediaType_.size());
     return MMC_OK;
 }
 
@@ -255,7 +254,7 @@ Result MmcLocalServiceDefault::UpdateMetaBackup(const std::vector<uint32_t> &ops
     return MMC_OK;
 }
 
-Result MmcLocalServiceDefault::CopyBlob(const std::string& key, const MmcMemBlobDesc& src, const MmcMemBlobDesc& dst)
+Result MmcLocalServiceDefault::CopyBlob(const std::string &key, const MmcMemBlobDesc &src, const MmcMemBlobDesc &dst)
 {
     if (bmProxyPtr_ == nullptr) {
         MMC_LOG_ERROR("bm proxy is null, src=" << src << ", dst=" << dst);
@@ -268,7 +267,7 @@ Result MmcLocalServiceDefault::CopyBlob(const std::string& key, const MmcMemBlob
             return MMC_ERROR;
         }
         TP_TRACE_BEGIN(TP_MMC_LOCAL_UBS_IO_PUT);
-        Result ret = ubsIoProxyPtr_->Put(key, reinterpret_cast<void*>(src.gva_), src.size_);
+        Result ret = ubsIoProxyPtr_->Put(key, reinterpret_cast<void *>(src.gva_), src.size_);
         TP_TRACE_END(TP_MMC_LOCAL_UBS_IO_PUT, ret);
         if (ret != MMC_OK) {
             MMC_LOG_ERROR("ubsIo put failed:" << ret << ", src=" << src << ", dst=" << dst);
@@ -299,24 +298,22 @@ void MmcLocalServiceDefault::StartConfigPolling()
         return;
     }
 
-    auto ret = periodicTask->RegisterTask(
-        configPollTaskName, options_.dynamicConfigInterval,
-        [this]() {
-            struct stat fileStat{};
-            if (stat(options_.configFilePath, &fileStat) != 0) {
-                MMC_LOG_WARN("Failed to stat config file: " << options_.configFilePath);
-                return;
-            }
-            if (fileStat.st_mtime == lastConfigMtime_) {
-                return;
-            }
-            lastConfigMtime_ = fileStat.st_mtime;
-            MMC_LOG_INFO("Config file modified, reloading...");
-            auto ret = UpdateConfig();
-            if (ret != MMC_OK) {
-                MMC_LOG_WARN("Failed to update config, will retry next cycle");
-            }
-        });
+    auto ret = periodicTask->RegisterTask(configPollTaskName, options_.dynamicConfigInterval, [this]() {
+        struct stat fileStat{};
+        if (stat(options_.configFilePath, &fileStat) != 0) {
+            MMC_LOG_WARN("Failed to stat config file: " << options_.configFilePath);
+            return;
+        }
+        if (fileStat.st_mtime == lastConfigMtime_) {
+            return;
+        }
+        lastConfigMtime_ = fileStat.st_mtime;
+        MMC_LOG_TRACE("Config file modified, reloading...");
+        auto ret = UpdateConfig();
+        if (ret != MMC_OK) {
+            MMC_LOG_WARN("Failed to update config, will retry next cycle");
+        }
+    });
     if (!ret) {
         MMC_LOG_ERROR("Failed to register config polling task");
         return;
@@ -325,8 +322,8 @@ void MmcLocalServiceDefault::StartConfigPolling()
         MMC_LOG_ERROR("Failed to start periodic task scheduler for config polling");
         return;
     }
-    MMC_LOG_INFO("Config polling task registered, interval: " << options_.dynamicConfigInterval
-                                                              << "s, file: " << options_.configFilePath);
+    MMC_LOG_TRACE("Config polling task registered, interval: " << options_.dynamicConfigInterval
+                                                               << "s, file: " << options_.configFilePath);
 }
 
 void MmcLocalServiceDefault::StopConfigPolling()
@@ -352,7 +349,7 @@ Result MmcLocalServiceDefault::UpdateConfig()
     std::string oldMetaUrl(options_.discoveryURL);
     std::string newMetaUrl(newServiceConfig.discoveryURL);
     if (oldMetaUrl != newMetaUrl) {
-        MMC_LOG_INFO("meta_service_url changed from " << oldMetaUrl << " to " << newMetaUrl);
+        MMC_LOG_TRACE("meta_service_url changed from " << oldMetaUrl << " to " << newMetaUrl);
         if (metaNetClient_ != nullptr) {
             auto ret = metaNetClient_->UpdateServerUrl(newMetaUrl);
             if (ret != MMC_OK) {
@@ -366,7 +363,7 @@ Result MmcLocalServiceDefault::UpdateConfig()
     std::string oldStoreUrl(options_.bmIpPort);
     std::string newStoreUrl(newServiceConfig.bmIpPort);
     if (oldStoreUrl != newStoreUrl) {
-        MMC_LOG_INFO("config_store_url changed from " << oldStoreUrl << " to " << newStoreUrl);
+        MMC_LOG_TRACE("config_store_url changed from " << oldStoreUrl << " to " << newStoreUrl);
         if (bmProxyPtr_ != nullptr) {
             auto ret = bmProxyPtr_->UpdateStoreUrl(newStoreUrl);
             if (ret != MMC_OK) {

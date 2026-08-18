@@ -176,7 +176,7 @@ Result MmcBlobAllocator::BuildFromBlobs(std::map<std::string, MmcMemBlobDesc> &b
             it = blobMap.erase(it);
             continue;
         }
-        MMC_LOG_INFO("rebuild block successful, rank: " << it->second);
+        MMC_LOG_TRACE("rebuild block successful, rank: " << it->second);
         ++it;
     }
     spinlock_.unlock();

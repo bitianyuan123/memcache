@@ -25,7 +25,7 @@ Result MmcBmProxy::InitBm(const mmc_bm_init_config_t &initConfig, const mmc_bm_c
 {
     std::lock_guard<std::mutex> lock(mutex_);
     if (started_ && handle_ != nullptr) {
-        MMC_LOG_INFO("MmcBmProxy " << name_ << " already init");
+        MMC_LOG_TRACE("MmcBmProxy " << name_ << " already init");
         return MMC_OK;
     }
     createConfig_ = createConfig;
@@ -77,8 +77,8 @@ Result MmcBmProxy::InitBm(const mmc_bm_init_config_t &initConfig, const mmc_bm_c
     spaces_[MEDIA_DRAM] = smem_bm_get_local_mem_size_by_mem_type(handle_, SMEM_MEM_TYPE_HOST);
     started_ = true;
 
-    MMC_LOG_INFO("init bm success, rank:" << bmRankId_ << ", worldSize:" << initConfig.worldSize << ", hbm{"
-                                          << spaces_[MEDIA_HBM] << "}, dram{" << spaces_[MEDIA_DRAM] << "}");
+    MMC_LOG_TRACE("init bm success, rank:" << bmRankId_ << ", worldSize:" << initConfig.worldSize << ", hbm{"
+                                           << spaces_[MEDIA_HBM] << "}, dram{" << spaces_[MEDIA_DRAM] << "}");
     return MMC_OK;
 }
 
@@ -105,15 +105,15 @@ Result MmcBmProxy::InternalCreateBm(const mmc_bm_create_config_t &createConfig, 
     option.localHBMSize = createConfig.localHBMSize;
     option.dataOpType = opType;
 
-    constexpr uint64_t mmcAuto56BitsGvaThreshold = 32ULL << 40ULL;  // 32TB
+    constexpr uint64_t mmcAuto56BitsGvaThreshold = 32ULL << 40ULL; // 32TB
     const uint64_t totalPoolSize =
         (createConfig.localMaxDRAMSize + createConfig.localMaxHBMSize) * static_cast<uint64_t>(worldSize);
     option.enable56BitsGva = totalPoolSize > mmcAuto56BitsGvaThreshold;
     if (option.enable56BitsGva) {
-        MMC_LOG_INFO("56 bits GVA is enabled since the total address space size (" <<
-                     totalPoolSize << ") is larger than threshold(" << mmcAuto56BitsGvaThreshold <<
-                     "), localMaxDramSize(" << createConfig.localMaxDRAMSize << "), localMaxHbmSize(" <<
-                     createConfig.localMaxHBMSize << "), worldSize(" << worldSize << ").");
+        MMC_LOG_INFO("56 bits GVA is enabled since the total address space size ("
+                     << totalPoolSize << ") is larger than threshold(" << mmcAuto56BitsGvaThreshold
+                     << "), localMaxDramSize(" << createConfig.localMaxDRAMSize << "), localMaxHbmSize("
+                     << createConfig.localMaxHBMSize << "), worldSize(" << worldSize << ").");
     }
     option.flags = createConfig.flags;
     option.tag[0] = '\0';
@@ -143,7 +143,7 @@ void MmcBmProxy::DestroyBm()
     smem_bm_uninit(0);
     smem_uninit();
     started_ = false;
-    MMC_LOG_INFO("MmcBmProxy (" << name_ << ") is destroyed successfully");
+    MMC_LOG_TRACE("MmcBmProxy (" << name_ << ") is destroyed successfully");
 }
 
 Result MmcBmProxy::UpdateStoreUrl(const std::string &url)
@@ -158,7 +158,7 @@ Result MmcBmProxy::UpdateStoreUrl(const std::string &url)
         MMC_LOG_ERROR("Failed to update smem bm store URL, ret: " << ret);
         return MMC_ERROR;
     }
-    MMC_LOG_INFO("Updated smem bm store URL to: " << url);
+    MMC_LOG_TRACE("Updated smem bm store URL to: " << url);
     return MMC_OK;
 }
 

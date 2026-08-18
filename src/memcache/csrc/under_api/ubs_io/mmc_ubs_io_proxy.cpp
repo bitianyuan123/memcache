@@ -28,7 +28,7 @@ Result MmcUbsIoProxy::InitUbsIo(int32_t deviceId)
 {
     std::lock_guard<std::mutex> lock(mutex_);
     if (started_) {
-        MMC_LOG_INFO("MmcUbsIoProxy " << name_ << " already init");
+        MMC_LOG_TRACE("MmcUbsIoProxy " << name_ << " already init");
         return MMC_OK;
     }
 
@@ -126,7 +126,7 @@ Result MmcUbsIoProxy::GetLength(const std::string &key, size_t &length)
 }
 
 Result MmcUbsIoProxy::BatchPut(const std::vector<std::string> &keys, const std::vector<void *> &bufs,
-    const std::vector<size_t> &lengths, std::vector<int> &results)
+                               const std::vector<size_t> &lengths, std::vector<int> &results)
 {
     MMC_ASSERT_RETURN(started_, MMC_NOT_INITIALIZED);
     MMC_ASSERT_RETURN(!keys.empty(), MMC_INVALID_PARAM);
@@ -145,14 +145,14 @@ Result MmcUbsIoProxy::BatchPut(const std::vector<std::string> &keys, const std::
     uint32_t flags = 0;
 
     TP_TRACE_BEGIN(TP_MMC_UBS_IO_BATCH_PUT);
-    int32_t ret = DlDfcApi::DfcBatchPut(keyPtrs.data(), keysCount, bufferPtrs.data(), lengthCopy.data(), results.data(),
-        flags);
+    int32_t ret =
+        DlDfcApi::DfcBatchPut(keyPtrs.data(), keysCount, bufferPtrs.data(), lengthCopy.data(), results.data(), flags);
     TP_TRACE_END(TP_MMC_UBS_IO_BATCH_PUT, ret);
     return ret;
 }
 
-Result MmcUbsIoProxy::BatchGet(const std::vector<std::string> &keys, void **bufs,
-    std::vector<size_t> &lengths, std::vector<int> &results)
+Result MmcUbsIoProxy::BatchGet(const std::vector<std::string> &keys, void **bufs, std::vector<size_t> &lengths,
+                               std::vector<int> &results)
 {
     MMC_ASSERT_RETURN(started_, MMC_NOT_INITIALIZED);
     MMC_ASSERT_RETURN(!keys.empty(), MMC_INVALID_PARAM);
@@ -174,9 +174,8 @@ Result MmcUbsIoProxy::BatchGet(const std::vector<std::string> &keys, void **bufs
 }
 
 Result MmcUbsIoProxy::BatchGetWithHBM(const std::vector<std::string> &keys,
-                                      std::vector<std::vector<void*>>& npuBufAddrs,
-                                      std::vector<std::vector<size_t>>& npuBufLengths,
-                                      std::vector<int> &results)
+                                      std::vector<std::vector<void *>> &npuBufAddrs,
+                                      std::vector<std::vector<size_t>> &npuBufLengths, std::vector<int> &results)
 {
     MMC_ASSERT_RETURN(started_, MMC_NOT_INITIALIZED);
     MMC_ASSERT_RETURN(!keys.empty(), MMC_INVALID_PARAM);
@@ -192,12 +191,12 @@ Result MmcUbsIoProxy::BatchGetWithHBM(const std::vector<std::string> &keys,
     for (const auto &key : keys) {
         keyPtrs.emplace_back(key.c_str());
     }
-    void*** bufs = new void** [lengthsRows];
+    void ***bufs = new void **[lengthsRows];
     if (bufs == nullptr) {
         MMC_LOG_ERROR("alloc buf failed");
         return MMC_ERROR;
     }
-    size_t** lengths = new size_t* [lengthsRows];
+    size_t **lengths = new size_t *[lengthsRows];
     if (lengths == nullptr) {
         MMC_LOG_ERROR("alloc length failed");
         delete[] bufs;
@@ -210,8 +209,8 @@ Result MmcUbsIoProxy::BatchGetWithHBM(const std::vector<std::string> &keys,
 
     uint32_t flags = 0;
     TP_TRACE_BEGIN(TP_MMC_UBS_IO_BATCH_GET);
-    int32_t ret = DlDfcApi::DfcBatchGetWithHBM(keyPtrs.data(), keysCount, bufs, lengths, lengthsRows,
-                                               lengthsCols, results.data(), flags);
+    int32_t ret = DlDfcApi::DfcBatchGetWithHBM(keyPtrs.data(), keysCount, bufs, lengths, lengthsRows, lengthsCols,
+                                               results.data(), flags);
     TP_TRACE_END(TP_MMC_UBS_IO_BATCH_GET, ret);
     delete[] bufs;
     delete[] lengths;
@@ -269,7 +268,7 @@ Result MmcUbsIoProxy::BatchDelete(const std::vector<std::string> &keys, std::vec
 }
 
 Result MmcUbsIoProxy::BatchGetLength(const std::vector<std::string> &keys, std::vector<size_t> &lengths,
-    std::vector<int32_t> &results)
+                                     std::vector<int32_t> &results)
 {
     MMC_ASSERT_RETURN(started_, MMC_NOT_INITIALIZED);
     MMC_ASSERT_RETURN(!keys.empty(), MMC_INVALID_PARAM);
@@ -289,5 +288,5 @@ Result MmcUbsIoProxy::BatchGetLength(const std::vector<std::string> &keys, std::
     TP_TRACE_END(TP_MMC_UBS_IO_BATCH_LENGTH, ret);
     return ret;
 }
-}
-}
+} // namespace mmc
+} // namespace ock

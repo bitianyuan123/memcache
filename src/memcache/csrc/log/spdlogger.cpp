@@ -90,7 +90,7 @@ int SpdLogger::Initialize(const std::string &path, int minLogLevel, int rotation
         mSPDLogger->info("Log default format: yyyy-mm-dd hh:mm:ss.uuuuuu threadid loglevel msg");
         mSPDLogger->set_pattern("%Y-%m-%d %H:%M:%S.%f %t %l %v");
         spdlog::flush_every(std::chrono::seconds(1));
-        mSPDLogger->set_level(static_cast<spdlog::level::level_enum>(minLogLevel));
+        mSPDLogger->set_level(static_cast<spdlog::level::level_enum>(LogLevel::TRACE));
         mSPDLogger->flush_on(spdlog::level::err);
         started_ = true;
     } catch (const spdlog::spdlog_ex &ex) {

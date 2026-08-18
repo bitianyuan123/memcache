@@ -32,10 +32,10 @@ std::mutex MmcClientDefault::gClientHandlerMtx;
 
 Result MmcClientDefault::Start(const mmc_client_config_t &config)
 {
-    MMC_LOG_INFO("Starting client " << name_);
+    MMC_LOG_TRACE("Starting client " << name_);
     std::lock_guard<std::mutex> guard(mutex_);
     if (started_) {
-        MMC_LOG_INFO("MetaService " << name_ << " already started");
+        MMC_LOG_TRACE("MetaService " << name_ << " already started");
         return MMC_OK;
     }
     bmProxy_ = MmcBmProxyFactory::GetInstance("bmProxyDefault");
@@ -118,7 +118,7 @@ void MmcClientDefault::Stop()
     if (metaNetClient_ != nullptr) {
         metaNetClient_->Stop();
         metaNetClient_ = nullptr;
-        MMC_LOG_INFO("MetaNetClient stopped.");
+        MMC_LOG_TRACE("MetaNetClient stopped.");
     }
     started_ = false;
 }
@@ -153,7 +153,7 @@ Result MmcClientDefault::PrepareAllocOpt(const MmcBufferArray &bufArr, const mmc
 
     std::copy_if(std::begin(options.preferredLocalServiceIDs), std::end(options.preferredLocalServiceIDs),
                  std::back_inserter(allocOpt.preferredRank_), [](const int32_t x) { return x >= 0; });
-     // preferredRank_数量需要小于等于replicaNum， 具体参考 MmcGlobalAllocator Alloc方法说明
+    // preferredRank_数量需要小于等于replicaNum， 具体参考 MmcGlobalAllocator Alloc方法说明
     if (allocOpt.preferredRank_.size() > allocOpt.numBlobs_ || allocOpt.numBlobs_ > MAX_BLOB_COPIES) {
         MMC_LOG_ERROR("preferredRank size:" << allocOpt.preferredRank_.size()
                                             << " is greater than replicaNum:" << allocOpt.numBlobs_);
@@ -314,14 +314,14 @@ Result MmcClientDefault::Get(const std::string &key, const MmcBufferArray &bufAr
                      "client " << name_ << " get " << key << " failed");
     if (response.numBlobs_ == 0 || response.blobs_.empty()) {
         if (!ubsIoEnable_) {
-            MMC_LOG_ERROR("client " << name_ << " get " << key << " failed, numblob is:"
-                        << static_cast<uint64_t>(response.numBlobs_));
+            MMC_LOG_ERROR("client " << name_ << " get " << key
+                                    << " failed, numblob is:" << static_cast<uint64_t>(response.numBlobs_));
             return MMC_ERROR;
         } else {
             const auto dataPtr = new (std::nothrow) char[bufArr.TotalSize()];
             if (dataPtr == nullptr) {
                 MMC_LOG_ERROR("client " << name_ << " get " << key << " failed, Failed to allocate dynamic memory "
-                                << "allocate size:" << bufArr.TotalSize());
+                                        << "allocate size:" << bufArr.TotalSize());
                 return {};
             }
             mmc_buffer buffer = {
@@ -463,19 +463,11 @@ Result MmcClientDefault::BatchGet(const std::vector<std::string> &keys, const st
     }
 
     std::vector<std::string> ubsIoKeys;
-    std::vector<void*> bufs;
+    std::vector<void *> bufs;
     std::vector<std::string> fallbackKeys;
     std::vector<mmc_buffer> fallbackBuffers;
     if (ubsIoEnable_) {
-        UbsIoBatchGetData batchGetData{
-            keys,
-            bufArrs,
-            batchResult,
-            ubsIoKeys,
-            bufs,
-            fallbackKeys,
-            fallbackBuffers
-        };
+        UbsIoBatchGetData batchGetData{keys, bufArrs, batchResult, ubsIoKeys, bufs, fallbackKeys, fallbackBuffers};
         ProcessUbsIoBatchGetWithHBM(batchGetData);
     }
 
@@ -677,7 +669,7 @@ void MmcClientDefault::ProcessUbsIoBatchGetWithHBM(UbsIoBatchGetData &data)
     std::vector<size_t> ubsIoIndices;
     data.ubsIoKeys.reserve(data.keys.size());
     ubsIoIndices.reserve(data.keys.size());
-    std::vector<std::vector<void*>> npuBufAddrs;
+    std::vector<std::vector<void *>> npuBufAddrs;
     std::vector<std::vector<size_t>> npuBufLengths;
     npuBufAddrs.reserve(data.keys.size());
     npuBufLengths.reserve(data.keys.size());
@@ -685,13 +677,13 @@ void MmcClientDefault::ProcessUbsIoBatchGetWithHBM(UbsIoBatchGetData &data)
         if (data.batchResult[i] == MMC_ERROR) {
             data.ubsIoKeys.emplace_back(data.keys[i]);
             ubsIoIndices.emplace_back(i);
-            auto& keyBuffers = data.bufArrs[i].Buffers();
-            std::vector<void*> npuBufAddrsForThisKey;
+            auto &keyBuffers = data.bufArrs[i].Buffers();
+            std::vector<void *> npuBufAddrsForThisKey;
             std::vector<size_t> npuBufLengthsForThisKey;
             npuBufAddrsForThisKey.reserve(keyBuffers.size());
             npuBufLengthsForThisKey.reserve(keyBuffers.size());
-            for (auto& buffer : keyBuffers) {
-                npuBufAddrsForThisKey.emplace_back(reinterpret_cast<void*>(buffer.addr + buffer.offset));
+            for (auto &buffer : keyBuffers) {
+                npuBufAddrsForThisKey.emplace_back(reinterpret_cast<void *>(buffer.addr + buffer.offset));
                 npuBufLengthsForThisKey.emplace_back(buffer.len);
             }
             npuBufAddrs.emplace_back(std::move(npuBufAddrsForThisKey));
@@ -713,7 +705,7 @@ void MmcClientDefault::ProcessUbsIoBatchGetWithHBM(UbsIoBatchGetData &data)
             size_t originIndex = ubsIoIndices[i];
             if (ubsIoResults[i] != 0) {
                 MMC_LOG_ERROR("ubsIo batch get failed for key " << data.ubsIoKeys[i]
-                              << ", result: " << ubsIoResults[i]);
+                                                                << ", result: " << ubsIoResults[i]);
                 data.batchResult[originIndex] = MMC_ERROR;
             } else {
                 data.batchResult[originIndex] = MMC_OK;

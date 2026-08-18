@@ -222,7 +222,7 @@ void MmcHttpServer::RegisterDataManagementEndpoints()
         ReplyTextOk(res, kMetadataDeletedText);
     });
 
-        server_.Delete("/key", [this](const httplib::Request &req, httplib::Response &res) {
+    server_.Delete("/key", [this](const httplib::Request &req, httplib::Response &res) {
         if (restApiFacade_ == nullptr) {
             ReplyJsonError200(res, kErrorInternalServer);
             return;
@@ -494,7 +494,7 @@ bool MmcHttpServer::Start()
 
     std::this_thread::sleep_for(std::chrono::milliseconds(HTTP_INIT_WAIT_MILLISECONDS));
     running_ = true;
-    MMC_LOG_INFO("HTTP server started on " << host_ << ":" << port_);
+    MMC_LOG_TRACE("HTTP server started on " << host_ << ":" << port_);
 
     return true;
 }
@@ -510,7 +510,7 @@ void MmcHttpServer::Stop()
         serverThread_.join();
     }
     running_ = false;
-    MMC_LOG_INFO("HTTP server stopped");
+    MMC_LOG_TRACE("HTTP server stopped");
 }
 
 } // namespace mmc

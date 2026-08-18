@@ -52,11 +52,11 @@ bool Configuration::Setup(const local_config *config)
         return false;
     }
     if (config->config_path[0] != '\0') {
-        MMC_LOG_INFO("Try to load config from file " << config->config_path);
+        MMC_LOG_TRACE("Try to load config from file " << config->config_path);
         return LoadFromFile(config->config_path);
     }
 
-    MMC_LOG_INFO("Try to setup config");
+    MMC_LOG_TRACE("Try to setup config");
     LoadConfigurations();
     if (!Initialized()) {
         return false;
@@ -113,8 +113,7 @@ bool Configuration::Setup(const local_config *config)
     res &= SetWithTypeAutoConvert(ConfConstant::OCK_MMC_HCOM_TLS_KEY_PASS_PATH.first, config->hcom_tls_key_pass_path);
     res &= SetWithTypeAutoConvert(ConfConstant::OCK_MMC_HCOM_TLS_DECRYPTER_PATH.first, config->hcom_tls_decrypter_path);
     res &= SetWithTypeAutoConvert(ConfConstant::OCK_MMC_DYNAMIC_CONFIG_ENABLE.first, config->dynamic_config_enable);
-    res &= SetWithTypeAutoConvert(ConfConstant::OCK_MMC_DYNAMIC_CONFIG_INTERVAL.first,
-                                  config->dynamic_config_interval);
+    res &= SetWithTypeAutoConvert(ConfConstant::OCK_MMC_DYNAMIC_CONFIG_INTERVAL.first, config->dynamic_config_interval);
     if (res) {
         ResolveAllUrlDomains();
     }

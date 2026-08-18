@@ -27,7 +27,7 @@ Result MmcMetaService::Start(const mmc_meta_service_config_t &options)
     const int threadCountBase = 4;
     std::lock_guard<std::mutex> guard(mutex_);
     if (started_) {
-        MMC_LOG_INFO("MetaService " << name_ << " already started");
+        MMC_LOG_TRACE("MetaService " << name_ << " already started");
         return MMC_OK;
     }
     options_ = options;
@@ -64,19 +64,19 @@ Result MmcMetaService::Start(const mmc_meta_service_config_t &options)
     }
 
     metaMgrProxy_ = MmcMakeRef<MmcMetaMgrProxy>(metaNetServer_).Get();
-    MMC_RETURN_ERROR(metaMgrProxy_->Start(MMC_DATA_TTL_MS, options.evictThresholdHigh,
-        options.evictThresholdLow, options.ubsIoEnable),
-        "Failed to start meta mgr proxy of meta service " << name_);
+    MMC_RETURN_ERROR(metaMgrProxy_->Start(MMC_DATA_TTL_MS, options.evictThresholdHigh, options.evictThresholdLow,
+                                          options.ubsIoEnable),
+                     "Failed to start meta mgr proxy of meta service " << name_);
 
     NetEngineOptions configStoreOpt{};
     NetEngineOptions::ExtractIpPortFromUrl(options_.configStoreURL, configStoreOpt);
     smem::StoreFactory::SetTlsInfo(MmcSmemBmHelper::TransSmemTlsConfig(options_.configStoreTlsConfig));
-    confStore_ = ock::smem::StoreFactory::CreateStoreByUrl(options_.configStoreURL,
-                                                           ock::smem::ConfigStoreModel::CSM_SERVER);
+    confStore_ =
+        ock::smem::StoreFactory::CreateStoreByUrl(options_.configStoreURL, ock::smem::ConfigStoreModel::CSM_SERVER);
     MMC_VALIDATE_RETURN(confStore_ != nullptr, "Failed to start config store server", MMC_ERROR);
 
     started_ = true;
-    MMC_LOG_INFO("Started MetaService (" << name_ << ") at " << options_.discoveryURL);
+    MMC_LOG_TRACE("Started MetaService (" << name_ << ") at " << options_.discoveryURL);
     return MMC_OK;
 }
 
@@ -107,8 +107,8 @@ Result MmcMetaService::BmRegister(uint32_t rank, std::vector<uint16_t> mediaType
     MMC_ASSERT_RETURN(metaMgrProxy_ != nullptr, MMC_MALLOC_FAILED);
     MMC_RETURN_ERROR(metaBackUpMgrPtr_->Load(blobMap), "Mount loc { " << rank << " } load backup failed");
     MMC_RETURN_ERROR(metaMgrProxy_->Mount(locs, infos, blobMap), "Mount loc { " << rank << " } failed");
-    MMC_LOG_INFO("Mount loc {rank:" << rank << ", rebuild size:" << blobMap.size() << ", mediaNum:" << typeNum
-                                    << "} finish");
+    MMC_LOG_TRACE("Mount loc {rank:" << rank << ", rebuild size:" << blobMap.size() << ", mediaNum:" << typeNum
+                                     << "} finish");
     if (blobMap.size() == 0) {
         if (rankMediaTypeMap_.find(rank) == rankMediaTypeMap_.end()) {
             rankMediaTypeMap_.insert({rank, {}});
@@ -159,7 +159,7 @@ Result MmcMetaService::ClearResource(uint32_t rank)
     }
 
     for (const auto &mediaType : mediaTypes) {
-        MMC_LOG_INFO("Clear resource {rank, mediaType} -> { " << rank << ", " << mediaType << " }");
+        MMC_LOG_TRACE("Clear resource {rank, mediaType} -> { " << rank << ", " << mediaType << " }");
         BmUnregister(rank, mediaType);
     }
     return MMC_OK;
@@ -182,7 +182,7 @@ void MmcMetaService::Stop()
     confStore_ = nullptr;
     metadata_.clear();
     ock::smem::StoreFactory::DestroyStore(options_.configStoreURL);
-    MMC_LOG_INFO("Stop MmcMetaServiceDefault (" << name_ << ") at " << options_.discoveryURL);
+    MMC_LOG_TRACE("Stop MmcMetaServiceDefault (" << name_ << ") at " << options_.discoveryURL);
     started_ = false;
 }
 

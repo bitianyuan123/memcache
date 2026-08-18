@@ -306,12 +306,12 @@ int MmcMetaServiceProcess::ExtractIpPortFromUrl(const std::string &url, std::str
         MMC_LOG_ERROR("Invalid http URL, failed to create socket address parser");
         return MMC_INVALID_PARAM;
     }
-    
+
     if (!parser->IsInitialized()) {
         MMC_LOG_ERROR("Invalid http URL, socket address parser initialization failed");
         return MMC_INVALID_PARAM;
     }
-    
+
     ip = parser->GetIp();
     port = parser->GetPort();
     return MMC_OK;
@@ -333,7 +333,7 @@ int MmcMetaServiceProcess::StartHttpServer()
         return ret;
     }
 
-    MMC_LOG_INFO("Starting HTTP server on " << host << ":" << port);
+    MMC_LOG_TRACE("Starting HTTP server on " << host << ":" << port);
     if (leaderElection_ == nullptr) {
         MMC_LOG_INFO("HA snapshot provider will return default state because leader election is not initialized");
     }

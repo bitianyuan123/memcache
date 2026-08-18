@@ -28,7 +28,7 @@ Result MetaNetClient::Start(const NetEngineOptions &config)
 {
     std::lock_guard<std::mutex> guard(mutex_);
     if (started_) {
-        MMC_LOG_INFO("MetaNetClient [" << name_ << "] already started");
+        MMC_LOG_TRACE("MetaNetClient [" << name_ << "] already started");
         return MMC_OK;
     }
 
@@ -65,7 +65,7 @@ Result MetaNetClient::Start(const NetEngineOptions &config)
     engine_ = client;
     rankId_ = config.rankId;
     started_ = true;
-    MMC_LOG_INFO("initialize meta net server success [" << name_ << "]");
+    MMC_LOG_TRACE("initialize meta net server success [" << name_ << "]");
     return MMC_OK;
 }
 
@@ -109,12 +109,11 @@ Result MetaNetClient::UpdateServerUrl(const std::string &url)
     NetEngineOptions options;
     NetEngineOptions::ExtractIpPortFromUrl(url, options);
     if (ip_ == options.ip && port_ == options.port) {
-        MMC_LOG_INFO("server URL is the same, skip update: " << url);
+        MMC_LOG_TRACE("server URL is the same, skip update: " << url);
         return MMC_OK;
     }
 
-    MMC_LOG_INFO("update server URL from " << ip_ << ":" << port_ << " to " << options.ip << ":"
-                                          << options.port);
+    MMC_LOG_TRACE("update server URL from " << ip_ << ":" << port_ << " to " << options.ip << ":" << options.port);
     serverUrl_ = url;
     ip_ = options.ip;
     port_ = options.port;
@@ -173,7 +172,7 @@ Result MetaNetClient::HandlePing(const NetContextPtr &context)
 
 Result MetaNetClient::HandleLinkBroken(const NetLinkPtr &link)
 {
-    MMC_LOG_INFO(name_ << " link broken");
+    MMC_LOG_TRACE(name_ << " link broken");
     MMC_ASSERT_RETURN(engine_ != nullptr, MMC_NOT_INITIALIZED);
     for (uint32_t count = 0; count < retryCount_; count++) {
         // Snapshot ip_/port_ under mutex_ to avoid data race with UpdateServerUrl.
@@ -191,7 +190,7 @@ Result MetaNetClient::HandleLinkBroken(const NetLinkPtr &link)
             MMC_LOG_ERROR("MetaNetClient Connect " << ip << ", port " << port << " failed");
         } else {
             if (retryHandler_ != nullptr) {
-                MMC_LOG_INFO("call retry handler when reconnect to " << ip << ", port " << port);
+                MMC_LOG_TRACE("call retry handler when reconnect to " << ip << ", port " << port);
                 return retryHandler_();
             }
             return MMC_OK;

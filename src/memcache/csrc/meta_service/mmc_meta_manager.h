@@ -86,10 +86,10 @@ struct MmcMemMetaDesc {
 
 class MmcMetaManager : public MmcReferable {
 public:
-    explicit MmcMetaManager(uint64_t defaultTtl, uint16_t evictThresholdHigh,
-                            uint16_t evictThresholdLow, bool ubsIoEnable)
-        : defaultTtlMs_(defaultTtl), evictThresholdHigh_(evictThresholdHigh),
-          evictThresholdLow_(evictThresholdLow), ubsIoEnable_(ubsIoEnable)
+    explicit MmcMetaManager(uint64_t defaultTtl, uint16_t evictThresholdHigh, uint16_t evictThresholdLow,
+                            bool ubsIoEnable)
+        : defaultTtlMs_(defaultTtl), evictThresholdHigh_(evictThresholdHigh), evictThresholdLow_(evictThresholdLow),
+          ubsIoEnable_(ubsIoEnable)
     {}
 
     ~MmcMetaManager() override
@@ -101,7 +101,7 @@ public:
     {
         std::lock_guard<std::mutex> guard(mutex_);
         if (started_) {
-            MMC_LOG_INFO("MmcMetaMgrProxyDefault already started");
+            MMC_LOG_TRACE("MmcMetaMgrProxyDefault already started");
             return MMC_OK;
         }
         if (ubsIoEnable_) {
@@ -131,7 +131,7 @@ public:
         }
         threadPool_->Destroy();
         started_ = false;
-        MMC_LOG_INFO("Stop MmcMetaManager");
+        MMC_LOG_TRACE("Stop MmcMetaManager");
     }
 
     /**
@@ -234,8 +234,8 @@ public:
     }
 
 private:
-    Result CopyBlob(const std::string& key, const MmcMemObjMetaPtr &objMeta,
-                    const MmcMemBlobDesc &srcBlob, const MmcLocation &dstLoc);
+    Result CopyBlob(const std::string &key, const MmcMemObjMetaPtr &objMeta, const MmcMemBlobDesc &srcBlob,
+                    const MmcLocation &dstLoc);
 
     Result RebuildMeta(std::map<std::string, MmcMemBlobDesc> &blobMap);
 
