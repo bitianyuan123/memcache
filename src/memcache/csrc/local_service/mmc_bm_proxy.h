@@ -92,6 +92,11 @@ public:
         return spaces_[type];
     }
 
+    bool IsReady() const
+    {
+        return started_;
+    }
+
     std::string GetDataOpType() const;
     inline uint32_t RankId() const;
 

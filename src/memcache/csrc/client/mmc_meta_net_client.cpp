@@ -85,13 +85,14 @@ void MetaNetClient::Stop()
     started_ = false;
 }
 
-Result MetaNetClient::Connect(const std::string &url)
+Result MetaNetClient::Connect(const std::string &url, bool ignoreRankId)
 {
+    ignoreRankId_ = ignoreRankId;
     std::lock_guard<std::mutex> guard(mutex_);
     NetEngineOptions options;
     NetEngineOptions::ExtractIpPortFromUrl(url, options);
     MMC_ASSERT_RETURN(engine_ != nullptr, MMC_NOT_INITIALIZED);
-    MMC_RETURN_ERROR(engine_->ConnectToPeer(rankId_, options.ip, options.port, link2Index_, false),
+    MMC_RETURN_ERROR(engine_->ConnectToPeer(rankId_, options.ip, options.port, link2Index_, false, ignoreRankId_),
                      "MetaNetClient Connect " << url << " failed");
     ip_ = options.ip;
     port_ = options.port;
@@ -130,7 +131,7 @@ Result MetaNetClient::HandleMetaReplicate(const NetContextPtr &context)
     if (replicateHandler_ != nullptr) {
         resp.ret_ = replicateHandler_(req.ops_, req.keys_, req.blobs_);
     } else {
-        MMC_LOG_ERROR("replicateHandler_ is nullptr");
+        MMC_LOG_DEBUG("replicateHandler_ is nullptr");
         resp.ret_ = MMC_ERROR;
     }
 
@@ -185,7 +186,7 @@ Result MetaNetClient::HandleLinkBroken(const NetLinkPtr &link)
             ip = ip_;
             port = port_;
         }
-        Result ret = engine_->ConnectToPeer(rankId_, ip, port, link2Index_, false);
+        Result ret = engine_->ConnectToPeer(rankId_, ip, port, link2Index_, false, ignoreRankId_);
         if (ret != MMC_OK) {
             MMC_LOG_ERROR("MetaNetClient Connect " << ip << ", port " << port << " failed");
         } else {

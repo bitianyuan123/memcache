@@ -31,8 +31,8 @@ constexpr int RETRY_LOG_INTERVAL = 10;
 using ClientRetryHandler = std::function<int32_t(void)>;
 using ClientReplicateHandler = std::function<int32_t(
     const std::vector<uint32_t> &ops, const std::vector<std::string> &keys, const std::vector<MmcMemBlobDesc> &blobs)>;
-using ClientBlobCopyHandler = std::function<int32_t(const std::string& key, const MmcMemBlobDesc &src,
-                                                    const MmcMemBlobDesc &dst)>;
+using ClientBlobCopyHandler =
+    std::function<int32_t(const std::string &key, const MmcMemBlobDesc &src, const MmcMemBlobDesc &dst)>;
 class MetaNetClient : public MmcReferable {
 public:
     explicit MetaNetClient(const std::string &serverUrl, const std::string &inputName = "");
@@ -56,9 +56,10 @@ public:
      * @brief Connect to net server
      *
      * @param url          [in] url of net server
+     * @param ignoreRankId [in] announce the local rank id as invalid (UINT64_MAX)
      * @return 0 if successful
      */
-    Result Connect(const std::string &url);
+    Result Connect(const std::string &url, bool ignoreRankId = false);
 
     /**
      * @brief Update server URL for reconnection without disconnecting current connection.
@@ -145,6 +146,7 @@ private:
     NetEnginePtr engine_;
     NetLinkPtr link2Index_ = nullptr;
     uint16_t rankId_ = UINT16_MAX;
+    bool ignoreRankId_ = false;
     std::string ip_ = "";
     uint64_t port_ = 5000U;
     const uint32_t retryCount_ = NET_RETRY_COUNT;
