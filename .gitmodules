@@ -1,6 +1,6 @@
 [submodule "test/3rdparty/googletest"]
 	path = test/3rdparty/googletest
-	url = https://github.com/google/googletest.git
+	url = https://gitcode.com/GitHub_Trending/go/googletest.git
 	branch = tags/v1.12.0
 [submodule "test/3rdparty/mockcpp"]
 	path = test/3rdparty/mockcpp
@@ -12,7 +12,7 @@
 	branch = release/1.1
 [submodule "3rdparty/log/spdlog"]
 	path = 3rdparty/log/spdlog
-	url = https://github.com/gabime/spdlog.git
+	url = https://gitcode.com/GitHub_Trending/sp/spdlog.git
 	branch = tags/v1.15.3
 [submodule "3rdparty/cpp-httplib"]
 	path = 3rdparty/cpp-httplib
@@ -20,7 +20,7 @@
 	branch = tags/v0.28.0
 [submodule "3rdparty/nlohmann/json"]
 	path = 3rdparty/nlohmann/json
-	url = https://github.com/nlohmann/json.git
+	url = https://gitcode.com/GitHub_Trending/js/json.git
     branch = tags/v3.12.0
 [submodule "3rdparty/prometheus-cpp-lite"]
 	path = 3rdparty/prometheus-cpp-lite
