@@ -204,10 +204,10 @@ Result MmcRestApiFacade::BatchQueryKeys(const std::vector<std::string> &keys, nl
     return MMC_OK;
 }
 
-Result MmcRestApiFacade::GetAllKeys(std::vector<std::string> &keys) const
+Result MmcRestApiFacade::GetKeyCount(size_t &count) const
 {
     MMC_VALIDATE_RETURN(metaManager_ != nullptr, "meta manager is nullptr", MMC_NOT_INITIALIZED);
-    return metaManager_->GetAllKeys(keys);
+    return metaManager_->GetKeyCount(count);
 }
 
 Result MmcRestApiFacade::GetAllKeysText(std::string &result) const
@@ -431,14 +431,14 @@ Result MmcRestApiFacade::BuildMetricsSummary(bool serviceReady, std::string &res
         return ret;
     }
 
-    std::vector<std::string> keys;
-    ret = GetAllKeys(keys);
+    size_t keyCount = 0;
+    ret = GetKeyCount(keyCount);
     if (ret != MMC_OK) {
         return ret;
     }
 
     MmcMetaMetricManager &metricManager = MmcMetaMetricManager::GetInstance();
-    metricManager.SetKeyCount(keys.size());
+    metricManager.SetKeyCount(keyCount);
     const MmcMetaMetricSnapshot metricSnapshot = metricManager.GetSnapshot();
     RestUsageSnapshot hbmUsage;
     RestUsageSnapshot dramUsage;
@@ -452,7 +452,7 @@ Result MmcRestApiFacade::BuildMetricsSummary(bool serviceReady, std::string &res
     }
 
     std::ostringstream oss;
-    oss << "keys=" << keys.size() << " evict=" << metricSnapshot.evictCount << " hbm_used=" << BuildUsedText(hbmUsage)
+    oss << "keys=" << keyCount << " evict=" << metricSnapshot.evictCount << " hbm_used=" << BuildUsedText(hbmUsage)
         << " dram_used=" << BuildUsedText(dramUsage) << " alloc_req=" << metricSnapshot.allocRequestCount
         << " alloc_success=" << metricSnapshot.allocSuccessCount << " alloc_fail=" << metricSnapshot.allocFailureCount
         << " batch_alloc_req=" << metricSnapshot.batchAllocRequestCount
@@ -518,14 +518,14 @@ Result MmcRestApiFacade::BuildPrometheusMetrics(bool serviceReady, std::string &
         return ret;
     }
 
-    std::vector<std::string> keys;
-    ret = GetAllKeys(keys);
+    size_t keyCount = 0;
+    ret = GetKeyCount(keyCount);
     if (ret != MMC_OK) {
         return ret;
     }
 
     MmcMetaMetricManager &metricManager = MmcMetaMetricManager::GetInstance();
-    metricManager.SetKeyCount(keys.size());
+    metricManager.SetKeyCount(keyCount);
     const MmcMetaMetricSnapshot metricSnapshot = metricManager.GetSnapshot();
 
     RestUsageSnapshot hbmUsage;
@@ -588,7 +588,7 @@ Result MmcRestApiFacade::BuildPrometheusMetrics(bool serviceReady, std::string &
     AppendMetricHeader(oss, "memcache_evict_operations_total", "Total number of evict operations", "counter");
     AppendMetricValue(oss, "memcache_evict_operations_total", metricSnapshot.evictCount);
     AppendMetricHeader(oss, "memcache_stored_keys", "Total number of stored keys", "gauge");
-    AppendMetricValue(oss, "memcache_stored_keys", keys.size());
+    AppendMetricValue(oss, "memcache_stored_keys", keyCount);
 
     AppendMetricHeader(oss, "memcache_segment_capacity_bytes", "Segment total capacity in bytes", "gauge");
     for (size_t i = 0; i < segments.size(); ++i) {

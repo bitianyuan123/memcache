@@ -163,6 +163,12 @@ public:
         }
     }
 
+    size_t GetKeyCount() override
+    {
+        ock::mf::ReadGuard lockGuard(metaLock_);
+        return metaMap_.size();
+    }
+
     Result Promote(const Key &key)
     {
         ock::mf::ReadGuard lockGuard(metaLock_);

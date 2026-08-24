@@ -25,6 +25,7 @@
 #pragma GCC diagnostic pop
 
 constexpr int HTTP_INIT_WAIT_MILLISECONDS = 100;
+constexpr size_t HTTP_WORKER_COUNT = 8;
 constexpr char kContentTypeJsonUtf8[] = "application/json; charset=utf-8";
 constexpr char kContentTypeTextUtf8[] = "text/plain; charset=utf-8";
 constexpr char kContentTypePrometheus[] = "text/plain; version=0.0.4";
@@ -490,6 +491,7 @@ bool MmcHttpServer::Start()
         return true;
     }
 
+    server_.new_task_queue = [] { return new httplib::ThreadPool(HTTP_WORKER_COUNT); };
     serverThread_ = std::thread([this]() { server_.listen(host_, port_); });
 
     std::this_thread::sleep_for(std::chrono::milliseconds(HTTP_INIT_WAIT_MILLISECONDS));
