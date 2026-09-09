@@ -9,8 +9,10 @@
  * MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
  * See the Mulan PSL v2 for more details.
 */
+#include <cstdio>
 #include "spdlog/sinks/stdout_sinks.h"
 #include "spdlog/sinks/rotating_file_sink.h"
+#include "mmc_logger.h"
 #include "spdlogger.h"
 
 namespace ock::mmc::log {
@@ -76,7 +78,12 @@ int SpdLogger::Initialize(const std::string &path, int minLogLevel, int rotation
         std::string logName = "log:" + path;
         spdlog::file_event_handlers handlers;
         handlers.before_open = &BeforeOpenCallback;
-        handlers.after_open = &AfterOpenCallback;
+        handlers.after_open = [this](const std::string &filename, std::FILE *file_stream) {
+            AfterOpenCallback(filename, file_stream);
+            if (this == &GetInstance()) {
+                ock::mmc::SetSignalLogFd(::fileno(file_stream));
+            }
+        };
         handlers.after_close = &AfterCloseCallback;
         mSPDLogger =
             spdlog::rotating_logger_mt(logName.c_str(), path, rotationFileSize, rotationFileCount, true, handlers);
