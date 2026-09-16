@@ -451,3 +451,135 @@ TEST_F(TestMmcConfiguration, DynamicConfigIntervalRangeBounds)
     EXPECT_EQ(MAX_DYNAMIC_CONFIG_INTERVAL, 300);
     EXPECT_EQ(DEFAULT_DYNAMIC_CONFIG_INTERVAL, 5);
 }
+
+namespace {
+constexpr uint64_t HUGE_MEM_SIZE = 17ULL << 40; // 超过 DRAM 16TB 上限，也超过 HBM 1TB 上限
+constexpr uint64_t ALIGNED_2MB = 2ULL * 1024 * 1024;
+constexpr uint64_t ALIGNED_4MB = 4ULL * 1024 * 1024;
+
+mmc_local_service_config_t MakeValidBaseConfig()
+{
+    mmc_local_service_config_t config{};
+    config.logLevel = INFO_LEVEL;
+    SafeCopy("host_rdma", config.dataOpType, PROTOCOL_SIZE);
+    config.accTlsConfig.tlsEnable = false;
+    config.hcomTlsConfig.tlsEnable = false;
+    config.configStoreTlsConfig.tlsEnable = false;
+    return config;
+}
+} // namespace
+
+// localDRAMSize 超过上限
+TEST_F(TestMmcConfiguration, ValidateLocalServiceConfigDramExceedsMax_Fail)
+{
+    auto config = MakeValidBaseConfig();
+    config.localDRAMSize = HUGE_MEM_SIZE;
+    config.localMaxDRAMSize = ALIGNED_2MB;
+    config.localHBMSize = ALIGNED_2MB;
+    config.localMaxHBMSize = ALIGNED_2MB;
+    EXPECT_EQ(ClientConfig::ValidateLocalServiceConfig(config), MMC_INVALID_PARAM);
+}
+
+// localMaxDRAMSize 超过上限
+TEST_F(TestMmcConfiguration, ValidateLocalServiceConfigMaxDramExceedsMax_Fail)
+{
+    auto config = MakeValidBaseConfig();
+    config.localDRAMSize = ALIGNED_2MB;
+    config.localMaxDRAMSize = HUGE_MEM_SIZE;
+    config.localHBMSize = ALIGNED_2MB;
+    config.localMaxHBMSize = ALIGNED_2MB;
+    EXPECT_EQ(ClientConfig::ValidateLocalServiceConfig(config), MMC_INVALID_PARAM);
+}
+
+// localMaxDRAMSize 小于 localDRAMSize
+TEST_F(TestMmcConfiguration, ValidateLocalServiceConfigMaxDramLessThanDram_Fail)
+{
+    auto config = MakeValidBaseConfig();
+    config.localDRAMSize = ALIGNED_4MB;
+    config.localMaxDRAMSize = ALIGNED_2MB;
+    config.localHBMSize = ALIGNED_2MB;
+    config.localMaxHBMSize = ALIGNED_2MB;
+    EXPECT_EQ(ClientConfig::ValidateLocalServiceConfig(config), MMC_INVALID_PARAM);
+}
+
+// localHBMSize 超过上限
+TEST_F(TestMmcConfiguration, ValidateLocalServiceConfigHbmExceedsMax_Fail)
+{
+    auto config = MakeValidBaseConfig();
+    config.localDRAMSize = ALIGNED_2MB;
+    config.localMaxDRAMSize = ALIGNED_2MB;
+    config.localHBMSize = HUGE_MEM_SIZE;
+    config.localMaxHBMSize = ALIGNED_2MB;
+    EXPECT_EQ(ClientConfig::ValidateLocalServiceConfig(config), MMC_INVALID_PARAM);
+}
+
+// localMaxHBMSize 超过上限
+TEST_F(TestMmcConfiguration, ValidateLocalServiceConfigMaxHbmExceedsMax_Fail)
+{
+    auto config = MakeValidBaseConfig();
+    config.localDRAMSize = ALIGNED_2MB;
+    config.localMaxDRAMSize = ALIGNED_2MB;
+    config.localHBMSize = ALIGNED_2MB;
+    config.localMaxHBMSize = HUGE_MEM_SIZE;
+    EXPECT_EQ(ClientConfig::ValidateLocalServiceConfig(config), MMC_INVALID_PARAM);
+}
+
+// localMaxHBMSize 小于 localHBMSize
+TEST_F(TestMmcConfiguration, ValidateLocalServiceConfigMaxHbmLessThanHbm_Fail)
+{
+    auto config = MakeValidBaseConfig();
+    config.localDRAMSize = ALIGNED_2MB;
+    config.localMaxDRAMSize = ALIGNED_2MB;
+    config.localHBMSize = ALIGNED_4MB;
+    config.localMaxHBMSize = ALIGNED_2MB;
+    EXPECT_EQ(ClientConfig::ValidateLocalServiceConfig(config), MMC_INVALID_PARAM);
+}
+
+// acc_link TLS 配置无效
+TEST_F(TestMmcConfiguration, ValidateLocalServiceConfigTlsAccInvalid_Fail)
+{
+    auto config = MakeValidBaseConfig();
+    config.localDRAMSize = ALIGNED_2MB;
+    config.localMaxDRAMSize = ALIGNED_2MB;
+    config.localHBMSize = ALIGNED_2MB;
+    config.localMaxHBMSize = ALIGNED_2MB;
+    config.accTlsConfig.tlsEnable = true; // 未提供有效路径
+    EXPECT_EQ(ClientConfig::ValidateLocalServiceConfig(config), MMC_INVALID_PARAM);
+}
+
+// hcom TLS 配置无效
+TEST_F(TestMmcConfiguration, ValidateLocalServiceConfigTlsHcomInvalid_Fail)
+{
+    auto config = MakeValidBaseConfig();
+    config.localDRAMSize = ALIGNED_2MB;
+    config.localMaxDRAMSize = ALIGNED_2MB;
+    config.localHBMSize = ALIGNED_2MB;
+    config.localMaxHBMSize = ALIGNED_2MB;
+    config.hcomTlsConfig.tlsEnable = true;
+    EXPECT_EQ(ClientConfig::ValidateLocalServiceConfig(config), MMC_INVALID_PARAM);
+}
+
+// config store TLS 配置无效
+TEST_F(TestMmcConfiguration, ValidateLocalServiceConfigTlsConfigStoreInvalid_Fail)
+{
+    auto config = MakeValidBaseConfig();
+    config.localDRAMSize = ALIGNED_2MB;
+    config.localMaxDRAMSize = ALIGNED_2MB;
+    config.localHBMSize = ALIGNED_2MB;
+    config.localMaxHBMSize = ALIGNED_2MB;
+    config.configStoreTlsConfig.tlsEnable = true;
+    EXPECT_EQ(ClientConfig::ValidateLocalServiceConfig(config), MMC_INVALID_PARAM);
+}
+
+// 调用 GetClientConfig 覆盖其内部 getter 调用
+TEST_F(TestMmcConfiguration, GetClientConfig_PopulatesConfig)
+{
+    ClientConfig clientConfig;
+    auto config = CreateLocalConfigWithCurrentDefaults();
+    ASSERT_TRUE(clientConfig.Setup(&config));
+    mmc_client_config_t clientCfg{};
+    clientConfig.GetClientConfig(clientCfg);
+    EXPECT_EQ(string(clientCfg.dataOpType), "host_rdma");
+    EXPECT_EQ(clientCfg.rpcRetryTimeOut, 0U);
+    EXPECT_EQ(clientCfg.timeOut, 60U);
+}
