@@ -32,7 +32,7 @@ if (BUILD_UBSIO)
         FetchContent_Declare(
             ubs-io
             GIT_REPOSITORY https://gitcode.com/openeuler/ubs-io.git
-            GIT_TAG develop
+            GIT_TAG release/1.3
         )
     endif()
 
