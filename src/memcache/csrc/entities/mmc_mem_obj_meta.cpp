@@ -75,7 +75,8 @@ std::vector<MmcMemBlobPtr> MmcMemObjMeta::DetachBlobs(const MmcBlobFilterPtr &fi
 }
 
 void MmcMemObjMeta::FinalizeBlobs(const std::string &key, MmcGlobalAllocatorPtr &allocator,
-                                  std::vector<MmcMemBlobPtr> &blobs, bool doBackupRemove, bool triggerSsdPreFree)
+                                  std::vector<MmcMemBlobPtr> &blobs, bool doBackupRemove,
+                                  const BlobFinalizeOptions &options)
 {
     TP_TRACE_BEGIN(TP_MMC_META_FREE_BLOB);
     Result ret = MMC_OK;
@@ -88,14 +89,15 @@ void MmcMemObjMeta::FinalizeBlobs(const std::string &key, MmcGlobalAllocatorPtr 
                                                       << " for key:" << key);
             }
         }
-        // 此步骤如果lease的client num不为零，会等待超时才会返回
+        // 故障节点的 blob 已不可用，仅切换状态；正常回收仍需等待租约结束。
         TP_TRACE_BEGIN(TP_MMC_META_FREE_BLOB_UPDATE_STATE);
-        ret = blobs[i]->UpdateState(key, 0, 0, MMC_REMOVE_START);
+        ret = options.waitForLease ? blobs[i]->UpdateState(key, 0, 0, MMC_REMOVE_START)
+                                   : blobs[i]->UpdateState(MMC_REMOVE_START);
         TP_TRACE_END(TP_MMC_META_FREE_BLOB_UPDATE_STATE, ret);
         if (ret != MMC_OK) {
             MMC_LOG_ERROR("remove op, meta update failed:" << ret);
         }
-        if (triggerSsdPreFree) {
+        if (options.triggerSsdPreFree) {
             MmcMemBlob::SsdPreFree(key, blobs[i]->GetDesc());
         }
         if (blobs[i]->IsRewarmOrigin()) {

@@ -89,8 +89,7 @@ Result MmcMemBlob::UpdateState(const BlobActionResult ret)
     }
 
     state_ = retIter->second.state_;
-    // 仅支持 CopyBlob 流程使用！！blob申请时没有申请租约，所以也不需要释放租约
-    // 但是没有进行备份动作，多级淘汰此问题存在
+    // 仅切换状态，不执行租约或备份动作；用于无租约的 CopyBlob 和故障节点清理。
     return MMC_OK;
 }
 

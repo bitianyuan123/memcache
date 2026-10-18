@@ -282,7 +282,7 @@ Result MmcMetaService::BmUnregister(uint32_t rank, uint16_t mediaType)
     return BmUnregisterWithoutLock(rank, mediaType);
 }
 
-Result MmcMetaService::BmUnregisterWithoutLock(uint32_t rank, uint16_t mediaType)
+Result MmcMetaService::BmUnregisterWithoutLock(uint32_t rank, uint16_t mediaType, bool waitForLease)
 {
     if (!started_) {
         MMC_LOG_ERROR("MetaService (" << name_ << ") is not started");
@@ -290,7 +290,8 @@ Result MmcMetaService::BmUnregisterWithoutLock(uint32_t rank, uint16_t mediaType
     }
 
     MmcLocation loc{rank, static_cast<MediaType>(mediaType)};
-    MMC_RETURN_ERROR(metaMgrProxy_->Unmount(loc), "Unmount loc { " << rank << ", " << mediaType << " } failed");
+    MMC_RETURN_ERROR(metaMgrProxy_->Unmount(loc, waitForLease),
+                     "Unmount loc { " << rank << ", " << mediaType << " } failed");
     MMC_LOG_DEBUG("Unmount loc: " << loc << " finish");
     if (rankMediaTypeMap_.find(rank) != rankMediaTypeMap_.end() &&
         rankMediaTypeMap_[rank].find(mediaType) != rankMediaTypeMap_[rank].end()) {
@@ -328,12 +329,13 @@ Result MmcMetaService::ClearResource(uint32_t rank)
 
     for (const auto &mediaType : mediaTypes) {
         MMC_LOG_TRACE("Clear resource {rank, mediaType} -> { " << rank << ", " << mediaType << " }");
-        (void)BmUnregisterWithoutLock(rank, mediaType);
+        // 断链或心跳超时的节点已不可用，清理其资源不再等待 blob 租约。
+        (void)BmUnregisterWithoutLock(rank, mediaType, false);
     }
 
     // SSD 数据由 UBS IO 管理，未注册为 allocator segment；断链时需单独清理容器中的 SSD blob
     if (metaMgrProxy_ != nullptr) {
-        Result ret = metaMgrProxy_->CleanSsdBlobs(rank);
+        Result ret = metaMgrProxy_->CleanSsdBlobs(rank, false);
         if (ret != MMC_OK) {
             MMC_LOG_WARN("Clean SSD blobs failed for rank=" << rank << ", ret=" << ret);
         }

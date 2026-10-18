@@ -98,6 +98,7 @@ public:
      */
     Result UpdateState(const std::string &key, uint32_t rankId, uint32_t operateId, BlobActionResult ret);
 
+    // 仅切换状态，不执行租约或备份动作。
     Result UpdateState(BlobActionResult ret);
 
     /**

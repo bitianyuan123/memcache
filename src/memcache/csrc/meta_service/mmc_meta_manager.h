@@ -272,13 +272,13 @@ public:
      * @brief unmount the mempool contributor at given location
      * @param loc          [in] location of the mem pool contributor to be unmounted
      */
-    Result Unmount(const MmcLocation &loc);
+    Result Unmount(const MmcLocation &loc, bool waitForLease = true);
 
     /**
      * @brief Clean SSD blobs of a rank from the meta container
      * @param rank [in] rank whose SSD blobs should be removed
      */
-    Result CleanSsdBlobs(uint32_t rank);
+    Result CleanSsdBlobs(uint32_t rank, bool waitForLease = true);
 
     /**
      * @brief Get all segment info: rank, medium, size, used size...
@@ -551,7 +551,7 @@ private:
 
     Result RebuildMeta(std::vector<std::pair<std::string, MmcMemBlobDesc>> &blobList);
 
-    Result RemoveBlobs(uint32_t rank, MediaType mediaType);
+    Result RemoveBlobs(uint32_t rank, MediaType mediaType, bool waitForLease = true);
 
     bool CheckActiveLease(const std::string &key, const MmcMemObjMetaPtr &meta, const MmcBlobFilterPtr &filter);
 

@@ -155,18 +155,18 @@ public:
         return ret;
     }
 
-    Result Unmount(const MmcLocation &loc)
+    Result Unmount(const MmcLocation &loc, bool waitForLease = true)
     {
         MmcMetaMetricManager &metricManager = MmcMetaMetricManager::GetInstance();
         metricManager.IncrementRequestCounter(RestMetricType::UNMOUNT, loc.rank_);
-        Result ret = metaMangerPtr_->Unmount(loc);
+        Result ret = metaMangerPtr_->Unmount(loc, waitForLease);
         IncrementResultCounter(metricManager, RestMetricType::UNMOUNT, ret, loc.rank_);
         return ret;
     }
 
-    Result CleanSsdBlobs(uint32_t rank)
+    Result CleanSsdBlobs(uint32_t rank, bool waitForLease = true)
     {
-        return metaMangerPtr_->CleanSsdBlobs(rank);
+        return metaMangerPtr_->CleanSsdBlobs(rank, waitForLease);
     }
 
     Result ExistKey(const IsExistRequest &req, IsExistResponse &resp);

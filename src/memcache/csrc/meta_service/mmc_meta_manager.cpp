@@ -1624,7 +1624,9 @@ void MmcMetaManager::DoRemoveBlobs(const std::string &key, const MmcMemObjMetaPt
     auto blobs = meta->DetachBlobs(filter);
     std::unique_lock<std::mutex> adoptGuard(meta->Mutex(), std::adopt_lock);
     adoptGuard.unlock();
-    meta->FinalizeBlobs(key, globalAllocator_, blobs, true, triggerSsdPreFree);
+    BlobFinalizeOptions options;
+    options.triggerSsdPreFree = triggerSsdPreFree;
+    meta->FinalizeBlobs(key, globalAllocator_, blobs, true, options);
     adoptGuard.lock();
     adoptGuard.release();
     for (const auto &blob : blobs) {
@@ -1906,7 +1908,7 @@ Result MmcMetaManager::RebuildMeta(std::vector<std::pair<std::string, MmcMemBlob
     return MMC_OK;
 }
 
-Result MmcMetaManager::RemoveBlobs(uint32_t rank, MediaType mediaType)
+Result MmcMetaManager::RemoveBlobs(uint32_t rank, MediaType mediaType, bool waitForLease)
 {
     MmcBlobFilterPtr filter = MmcMakeRef<MmcBlobFilter>(rank, mediaType, NONE);
     if (filter == nullptr) {
@@ -1916,8 +1918,8 @@ Result MmcMetaManager::RemoveBlobs(uint32_t rank, MediaType mediaType)
 
     uint64_t freedBlobs = 0;
     uint64_t erasedKeys = 0;
-    auto matchFunc = [this, &filter, &freedBlobs, &erasedKeys](const std::string &key,
-                                                               const MmcMemObjMetaPtr &objMeta) -> bool {
+    auto matchFunc = [this, &filter, &freedBlobs, &erasedKeys, waitForLease](const std::string &key,
+                                                                             const MmcMemObjMetaPtr &objMeta) -> bool {
         if (objMeta == nullptr) {
             MMC_LOG_ERROR("objMeta is null for key:" << key);
             return false;
@@ -1925,7 +1927,9 @@ Result MmcMetaManager::RemoveBlobs(uint32_t rank, MediaType mediaType)
         std::unique_lock<std::mutex> guard(objMeta->Mutex());
         auto blobs = objMeta->DetachBlobs(filter);
         guard.unlock();
-        objMeta->FinalizeBlobs(key, globalAllocator_, blobs, false);
+        BlobFinalizeOptions options;
+        options.waitForLease = waitForLease;
+        objMeta->FinalizeBlobs(key, globalAllocator_, blobs, false, options);
         guard.lock();
         freedBlobs += blobs.size();
         const bool shouldErase = (objMeta->NumBlobs() == 0);
@@ -1942,13 +1946,13 @@ Result MmcMetaManager::RemoveBlobs(uint32_t rank, MediaType mediaType)
     return MMC_OK;
 }
 
-Result MmcMetaManager::Unmount(const MmcLocation &loc)
+Result MmcMetaManager::Unmount(const MmcLocation &loc, bool waitForLease)
 {
     Result ret = globalAllocator_->Stop(loc);
     if (ret != MMC_OK) {
         return ret;
     }
-    ret = RemoveBlobs(loc.rank_, loc.mediaType_);
+    ret = RemoveBlobs(loc.rank_, loc.mediaType_, waitForLease);
     const Result removeBlobsRet = ret;
     if (removeBlobsRet != MMC_OK) {
         MMC_LOG_ERROR("Remove blobs failed for loc " << loc << ", ret=" << removeBlobsRet);
@@ -2057,9 +2061,9 @@ Result MmcMetaManager::BatchLookupStorage(const std::vector<std::string> &keys, 
     return MMC_OK;
 }
 
-Result MmcMetaManager::CleanSsdBlobs(uint32_t rank)
+Result MmcMetaManager::CleanSsdBlobs(uint32_t rank, bool waitForLease)
 {
-    return RemoveBlobs(rank, MEDIA_SSD);
+    return RemoveBlobs(rank, MEDIA_SSD, waitForLease);
 }
 
 nlohmann::json MmcMetaManager::GetAllSegmentInfo() const

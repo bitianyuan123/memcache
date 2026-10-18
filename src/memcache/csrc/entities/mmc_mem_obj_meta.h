@@ -30,6 +30,11 @@
 namespace ock {
 namespace mmc {
 
+struct BlobFinalizeOptions {
+    bool triggerSsdPreFree{false};
+    bool waitForLease{true};
+};
+
 class MmcMemObjMeta : public MmcReferable {
 public:
     MmcMemObjMeta() = default;
@@ -62,7 +67,7 @@ public:
      * @param blobs blobs to finalize
      */
     void FinalizeBlobs(const std::string &key, MmcGlobalAllocatorPtr &allocator, std::vector<MmcMemBlobPtr> &blobs,
-                       bool doBackupRemove = true, bool triggerSsdPreFree = false);
+                       bool doBackupRemove = true, const BlobFinalizeOptions &options = {});
 
     /**
      * @brief Get the prot
