@@ -25,6 +25,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <thread>
 
 namespace ock {
 namespace mmc {
@@ -81,6 +82,9 @@ constexpr uint32_t GVA_LEASE_CLEANUP_INTERVAL_SECONDS = 1U;
 constexpr uint32_t CLIENT_METRIC_REPORT_INTERVAL_SECONDS = 30U;
 constexpr uint64_t PROMOTE_INTERVAL_MS = 500;
 constexpr int32_t MAX_PUT_RETRY_TIMES = 2;
+// -3016（分配无空间）重试前的固定等待：CheckAndEvict 按高水位触发的淘汰在线程池异步执行，
+// 重试需要留出"任务执行+空间释放"窗口；仅 OOM 时付费。
+constexpr int32_t kAllocOomRetryBackoffMs = 50;
 
 MmcClientDefault *MmcClientDefault::gClientHandler = nullptr;
 std::mutex MmcClientDefault::gClientHandlerMtx;
@@ -428,7 +432,9 @@ Result MmcClientDefault::BatchPut(const std::vector<std::string> &keys, const st
     auto ret = DoBatchPut(keys, bufArrs, options, flags, batchResult);
 
     // 防呆重试：-2017 表示 GVA 注册不存在/已卸载，失败 key 已随 WRITE_FAIL 上报释放，可重新
-    // 申请空间重写；重试轮清空 preferredLocalServiceIDs 以切换节点；仅本轮 RPC 均成功才重试。
+    // 申请空间重写；-3016 表示分配时该介质已无可用空间（或目标 rank 卸载窗口），重试轮清空
+    // preferred 切换节点，且池满时 CheckAndEvict 已按水位触发异步淘汰，backoff 后空间大概率
+    // 已释放。重试轮 RPC 均成功才进入。
     for (int32_t retryRound = 1; retryRound <= MAX_PUT_RETRY_TIMES; ++retryRound) {
         const std::vector<size_t> retryIndices = CollectPutRetryKeys(batchResult);
         if (!ShouldContinuePutRetry(ret, retryIndices)) {
@@ -445,13 +451,24 @@ Result MmcClientDefault::BatchPut(const std::vector<std::string> &keys, const st
             retryKeys.push_back(keys[index]);
             retryBufArrs.push_back(bufArrs[index]);
         }
-        MMC_LOG_WARN("client " << name_ << " batch put " << retryKeys.size() << " keys copy failed, retry round "
+        MMC_LOG_WARN("client " << name_ << " batch put " << retryKeys.size() << " keys retryable failed, retry round "
                                << retryRound << "/" << MAX_PUT_RETRY_TIMES);
+        // OOM 混入时先短 backoff 等异步淘汰释放空间（拷贝失败不需要等待，零额外开销）
+        for (size_t index : retryIndices) {
+            if (IsAllocOomRetryable(batchResult[index])) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(kAllocOomRetryBackoffMs));
+                break;
+            }
+        }
         mmc_put_options retryOptions = options;
         std::fill(std::begin(retryOptions.preferredLocalServiceIDs), std::end(retryOptions.preferredLocalServiceIDs),
                   -1);
-        // 初值保持 -2017：重试轮 alloc RPC 失败早退时不覆盖原失败结果。
-        std::vector<int> retryResult(retryKeys.size(), SMEM_BM_GVA_NOT_FOUND);
+        // 初值沿用各 key 的原错误码：重试轮 alloc RPC 失败早退时不覆盖原失败语义
+        //（-2017 key 保持 -2017，-3016 key 保持 -3016）
+        std::vector<int> retryResult(retryKeys.size());
+        for (size_t j = 0; j < retryIndices.size(); ++j) {
+            retryResult[j] = batchResult[retryIndices[j]];
+        }
         const Result retryRet = DoBatchPut(retryKeys, retryBufArrs, retryOptions, flags, retryResult);
         for (size_t j = 0; j < retryIndices.size(); ++j) {
             batchResult[retryIndices[j]] = retryResult[j];
@@ -472,11 +489,17 @@ bool IsHybmCopyRetryable(Result ret)
     return ret == SMEM_BM_GVA_NOT_FOUND;
 }
 
+bool IsAllocOomRetryable(Result ret)
+{
+    return ret == MMC_NOT_ENOUGH_MEMORY;
+}
+
 std::vector<size_t> CollectPutRetryKeys(const std::vector<int> &batchResult)
 {
     std::vector<size_t> retryIndices;
     for (size_t i = 0; i < batchResult.size(); ++i) {
-        if (IsHybmCopyRetryable(batchResult[i])) {
+        // -2017 拷贝失败与 -3016 分配无空间均收集；总重试轮数由 MAX_PUT_RETRY_TIMES 统一约束
+        if (IsHybmCopyRetryable(batchResult[i]) || IsAllocOomRetryable(batchResult[i])) {
             retryIndices.push_back(i);
         }
     }

@@ -274,8 +274,12 @@ uint32_t MmcClientDefault::RankId(const affinity_policy &policy)
 
 // -2017（MemFabric 透传：GVA 注册不存在/已卸载）时可重试。
 bool IsHybmCopyRetryable(Result ret);
+// -3016（分配时无可用空间/目标 rank 卸载窗口）可重试：重试轮清空 preferred 切换节点，
+// 且池满场景下 CheckAndEvict 按水位触发异步淘汰，重试有较大概率分配成功。
+bool IsAllocOomRetryable(Result ret);
+// -2017 与 -3016 每轮均收集，总轮数受 MAX_PUT_RETRY_TIMES 上限约束。
 std::vector<size_t> CollectPutRetryKeys(const std::vector<int> &batchResult);
-// 仅本轮 RPC 均成功（拷贝错误不进 DoBatchPut 返回值）且仍有可重试 key 时返回 true。
+// 仅本轮 RPC 均成功（拷贝/分配错误不进 DoBatchPut 返回值）且仍有可重试 key 时返回 true。
 bool ShouldContinuePutRetry(Result roundRet, const std::vector<size_t> &retryIndices);
 using MmcClientDefaultPtr = MmcRef<MmcClientDefault>;
 } // namespace mmc

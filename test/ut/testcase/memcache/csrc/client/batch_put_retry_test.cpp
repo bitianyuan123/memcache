@@ -27,7 +27,7 @@ constexpr size_t SECOND_RETRY_INDEX = 2U;
 constexpr size_t THIRD_RETRY_INDEX = 3U;
 } // namespace
 
-// 仅 GVA 注册不存在/已卸载（-2017）可触发防呆重试。
+// 拷贝类判定只认 GVA 注册不存在/已卸载（-2017）；OOM（-3016）由 IsAllocOomRetryable 负责。
 TEST(BatchPutRetryTest, IsHybmCopyRetryable_AcceptsGvaNotFound)
 {
     EXPECT_TRUE(IsHybmCopyRetryable(SMEM_BM_GVA_NOT_FOUND));
@@ -92,4 +92,30 @@ TEST(BatchPutRetryTest, ShouldContinuePutRetry_StopsWhenRoundFailed)
 TEST(BatchPutRetryTest, ShouldContinuePutRetry_StopsWhenRoundFailedAndNoRetryableKeys)
 {
     EXPECT_FALSE(ShouldContinuePutRetry(MMC_TIMEOUT, {}));
+}
+
+// -3016（分配无空间）判定只认 OOM 码，拷贝类判定互不混用。
+TEST(BatchPutRetryTest, IsAllocOomRetryable_OnlyAcceptsNotEnoughMemory)
+{
+    EXPECT_TRUE(IsAllocOomRetryable(MMC_NOT_ENOUGH_MEMORY));
+    EXPECT_FALSE(IsAllocOomRetryable(SMEM_BM_GVA_NOT_FOUND));
+    EXPECT_FALSE(IsAllocOomRetryable(MMC_ERROR));
+    EXPECT_FALSE(IsAllocOomRetryable(MMC_EXCEED_CAPACITY));
+    EXPECT_FALSE(IsAllocOomRetryable(MMC_OK));
+}
+
+// 拷贝类重试与 OOM 重试职责分离：-3016 不走 -2017 判定。
+TEST(BatchPutRetryTest, IsHybmCopyRetryable_RejectsAllocOom)
+{
+    EXPECT_FALSE(IsHybmCopyRetryable(MMC_NOT_ENOUGH_MEMORY));
+}
+
+// -2017 与 -3016 均收集，收集行为与轮次无关（轮数上限由外层循环统一约束）。
+TEST(BatchPutRetryTest, CollectPutRetryKeys_SelectsGvaNotFoundAndAllocOom)
+{
+    // {OK, -2017, -3016, -2017, -3016, 其它错误码}
+    const std::vector<int> batchResult{
+        MMC_OK, SMEM_BM_GVA_NOT_FOUND, MMC_NOT_ENOUGH_MEMORY, SMEM_BM_GVA_NOT_FOUND, MMC_NOT_ENOUGH_MEMORY, MMC_ERROR};
+    const std::vector<size_t> expected{1U, 2U, 3U, 4U};
+    EXPECT_EQ(expected, CollectPutRetryKeys(batchResult));
 }

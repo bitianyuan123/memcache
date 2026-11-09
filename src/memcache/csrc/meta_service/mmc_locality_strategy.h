@@ -114,9 +114,12 @@ public:
         if (blob != nullptr) {
             blobs.push_back(blob);
         } else {
-            MMC_LOG_ERROR("Cannot force assign allocate blob, allocator rank: "
-                          << location.rank_ << " media type: " << location.mediaType_ << " cannot alloc space");
-            return MMC_ERROR;
+            // null 的两种成因（该 rank 剩余空间不足 / allocator stopped 卸载窗口）对调用方
+            // 语义一致：本 rank 不可用。区别于"rank 不存在/参数错"等结构性 MMC_ERROR，
+            // 供 client 侧区分是否值得走单次重试（触发淘汰/切节点可恢复）
+            MMC_LOG_WARN("Cannot force assign allocate blob, allocator rank: "
+                         << location.rank_ << " media type: " << location.mediaType_ << " cannot alloc space");
+            return MMC_NOT_ENOUGH_MEMORY;
         }
 
         return MMC_OK;
@@ -173,8 +176,9 @@ public:
             }
         }
         if (allocatedCount < allocReq.numBlobs_) {
-            MMC_LOG_ERROR("RandomAssign failed to allocate all blobs. Requested: " << allocReq.numBlobs_);
-            return MMC_ERROR;
+            MMC_LOG_WARN("RandomAssign failed to allocate all blobs. Requested: " << allocReq.numBlobs_
+                                                                                  << ", allocated: " << allocatedCount);
+            return MMC_NOT_ENOUGH_MEMORY; // 候选数量够而空间不足：容量性失败，可重试
         }
         return MMC_OK;
     }

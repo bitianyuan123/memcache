@@ -378,6 +378,37 @@ TEST_F(TestMmcGlobalAllocator, MountUnmount)
     }
 }
 
+// 目标 rank 容量耗尽时 ForceAssign 应报专属错误码 -3016：
+// client BatchPut 的"OOM 仅重试一次"判定依赖它与结构性 MMC_ERROR 的区分
+TEST_F(TestMmcGlobalAllocator, AllocExhaustedReturnsNotEnoughMemory)
+{
+    MmcGlobalAllocatorPtr allocator = MmcMakeRef<MmcGlobalAllocator>();
+    constexpr uint64_t blobBytes = SIZE_32K;
+    MmcLocation loc;
+    loc.mediaType_ = MEDIA_DRAM;
+    loc.rank_ = 7;
+    MmcLocalMemlInitInfo info;
+    info.bmAddr_ = blobBytes * 7;
+    info.capacity_ = blobBytes; // 仅容纳一个 blob
+    std::vector<std::pair<std::string, MmcMemBlobDesc>> blobMap;
+    EXPECT_EQ(allocator->Mount(loc, info), MMC_OK);
+    EXPECT_EQ(allocator->BuildFromBlobs(loc, blobMap), MMC_OK);
+    allocator->Start(loc);
+
+    AllocOptions allocReq;
+    allocReq.blobSize_ = blobBytes;
+    allocReq.numBlobs_ = 1;
+    allocReq.preferredRank_ = {7};
+    allocReq.mediaType_ = MEDIA_DRAM;
+    allocReq.flags_ = ALLOC_FORCE_BY_RANK;
+
+    std::vector<MmcMemBlobPtr> blobs;
+    EXPECT_EQ(allocator->Alloc(allocReq, blobs), MMC_OK); // 占满唯一空间
+
+    std::vector<MmcMemBlobPtr> more;
+    EXPECT_EQ(allocator->Alloc(allocReq, more), MMC_NOT_ENOUGH_MEMORY);
+}
+
 TEST_F(TestMmcGlobalAllocator, AllocWhenEmpty)
 {
     MmcGlobalAllocatorPtr allocator = MmcMakeRef<MmcGlobalAllocator>();
