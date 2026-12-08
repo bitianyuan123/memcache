@@ -118,6 +118,30 @@ stages :
             with:
               project-name: BeiMing
 
+      function_complexity:
+        name: Lizard
+        if: ${{ atomgit.event_name == 'MR' || atomgit.event_name == 'pull_request_target' }}
+        runs-on: [ self-hosted, default, x86, cpu=2 ]
+        container:
+          image: swr.cn-north-4.myhuaweicloud.com/memfabric-hybrid/memfabric-hybrid_x86:multi_python_v2
+        steps:
+          - name: Checkout target commit
+            uses: checkout
+            with:
+              ref: ${{ atomgit.event.pull_request.base.sha }}
+              fetch-depth: 0
+
+          - name: Use bundled Python
+            run: echo "/opt/python/${py_version}/bin" >> "$ATOMGIT_PATH"
+
+          - name: Install Lizard
+            run: python3 -m pip install --index-url https://pypi.tuna.tsinghua.edu.cn/simple lizard==1.26.1
+
+          - name: Run Lizard
+            run: |
+              git fetch --no-tags origin "refs/merge-requests/${pr_id:?}/merge"
+              python3 .gitcode/workflows/scripts/lizard_pr.py HEAD FETCH_HEAD
+
 # ---------- Stage 2: 构建与单元测试 ----------
   stage_2:
     name: Build and UT
