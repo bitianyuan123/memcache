@@ -12,7 +12,9 @@
 #ifndef MEM_FABRIC_MMC_META_SERVICE_DEFAULT_H
 #define MEM_FABRIC_MMC_META_SERVICE_DEFAULT_H
 
+#include <array>
 #include <atomic>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -23,6 +25,7 @@
 
 #include "mmc_def.h"
 #include "mmc_global_allocator.h"
+#include "mmc_session_affinity.h"
 #include "mmc_meta_net_server.h"
 #include "mmc_meta_mgr_proxy.h"
 #include "mmc_periodic_task.h"
@@ -31,6 +34,8 @@
 namespace ock {
 namespace mmc {
 class MmcMetaService : public MmcReferable {
+    friend class SessionAffinityMetaTest;
+
 public:
     explicit MmcMetaService(const std::string &name) : name_(name), options_{} {}
 
@@ -63,7 +68,8 @@ public:
     Result BmRegister(uint32_t rank, std::vector<uint16_t> mediaType, std::vector<uint64_t> bm,
                       std::vector<uint64_t> capacity, std::vector<std::pair<std::string, MmcMemBlobDesc>> &blobList,
                       const StorageOptions &storageOptions = {}, const std::string &backendId = "",
-                      const std::string &nodeLabel = "", const std::string &role = "");
+                      const std::string &nodeLabel = "", const std::string &role = "",
+                      const SessionRebuildHints &sessionIds = {});
 
     Result BmUnregister(uint32_t rank, uint16_t mediaType);
 
@@ -92,12 +98,42 @@ public:
     void OnBecomeLeader();
     void OnBecomeStandby();
 
-    // 节点亲和分配拓扑：backendId 角色("writer"/"memory") 与写者分布表，注册/注销时自动重算。
-    // 节点亲和分配：按 caller rank 查分布表，权重选出一个目标 backendId；无配置/非写者返回空串（调用方回退随机）。
-    // 节点亲和分配（ALLOC_LOCAL_FIRST）：将 options.preferredRank_ 扩展为目标 backendId 的全部 ranks 并随机打乱。
-    // callerRank 由请求的 rankId_ 字段显式携带，不依赖 options.preferredRank_ 内容；非 LOCAL_FIRST 直接返回。
+    void PrepareAllocationOptions(AllocOptions &options, uint32_t callerRank);
+    void PrepareBatchAllocationOptions(std::vector<AllocOptions> &options, uint32_t callerRank);
 
 private:
+    struct SessionAffinityMediaTopology {
+        std::vector<std::string> backendIds;
+        std::vector<std::vector<uint32_t>> ranks;
+        size_t rankCount{0};
+    };
+
+    struct SessionAffinityTopology {
+        std::array<SessionAffinityMediaTopology, MEDIA_SSD> media;
+        uint16_t defaultMedia{MEDIA_NONE};
+    };
+
+    using SessionAffinityTopologyPtr = std::shared_ptr<const SessionAffinityTopology>;
+    using SessionAffinityMediaGroups = std::unordered_map<std::string, std::vector<AllocOptions *>>; // key: session ID
+    using SessionAffinityBatchGroups = std::array<SessionAffinityMediaGroups, MEDIA_SSD>;
+
+    Result ExpandSessionAffinityRanks(AllocOptions &options);
+    void GroupBatchAllocationOptions(std::vector<AllocOptions> &options, uint32_t callerRank, uint16_t defaultMedia,
+                                     SessionAffinityBatchGroups &groups);
+    void PrepareSessionAffinityGroups(const SessionAffinityMediaGroups &groups,
+                                      const SessionAffinityMediaTopology &nodes, uint16_t media);
+    Result BuildSessionAffinityOrder(const std::string &sessionId, const SessionAffinityMediaTopology &nodes,
+                                     std::vector<NodeScore> &order);
+    Result BuildSessionAffinityOptions(AllocOptions &options, const SessionAffinityMediaTopology &nodes,
+                                       uint16_t media);
+    void FillSessionAffinityOptions(AllocOptions &options, const SessionAffinityMediaTopology &nodes,
+                                    const std::vector<NodeScore> &order, uint16_t media);
+    void GroupSessionAffinityRanks(const std::vector<MmcLocation> &locations,
+                                   std::map<std::string, std::vector<uint32_t>> &nodeRanks);
+    bool BuildSessionAffinityMediaTopology(uint16_t media, SessionAffinityMediaTopology &nodes);
+    std::shared_ptr<SessionAffinityTopology> BuildSessionAffinityTopology();
+    void LogSessionAffinityTopology(const SessionAffinityTopology &topology) const;
+    void RebuildSessionAffinityTopology();
     void RegisterHaLeaderCallback();
     Result StartMetaNetServer();
     void StopMetaNetServer();
@@ -118,6 +154,7 @@ private:
     mmc_meta_service_config_t options_;
     NetEngineOptions netOptions_;
     std::unordered_map<uint32_t, std::unordered_set<uint16_t>> rankMediaTypeMap_;
+    SessionAffinityTopologyPtr sessionAffinityTopology_; // backendId → ranks
     std::unordered_map<std::string, std::string> metadata_;
     ock::smem::StorePtr confStore_ = nullptr;
     std::atomic<bool> periodicEvictActive_{false};

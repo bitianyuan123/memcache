@@ -35,7 +35,7 @@ git reset --hard
 git submodule update --init 3rdparty/
 ```
 
-- `--init 3rdparty/` 初始化并更新 `3rdparty/` 下全部子模块（含 spdlog、nlohmann、msgpack-c、libzmq 等），避免拉取 test 目录等不必要的依赖。
+- `--init 3rdparty/` 初始化并更新 `3rdparty/` 下全部子模块（含 spdlog、nlohmann、msgpack-c、libzmq、xxHash 等），避免拉取 test 目录等不必要的依赖。
 - 若需拉取所有子模块（包括测试依赖），可使用 `git submodule update --recursive --init`。
 
 **3. 编译**

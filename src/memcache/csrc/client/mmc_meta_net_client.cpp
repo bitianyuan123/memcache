@@ -282,11 +282,11 @@ Result MetaNetClient::HandleMetaReplicate(const NetContextPtr &context)
     auto handleReplicate = [this](const NetContextPtr &ctx) {
         MetaReplicateRequest req;
         Response resp;
-        ctx->GetRequest<MetaReplicateRequest>(req);
-        if (replicateHandler_ != nullptr) {
-            std::vector<Result> keyResults;
-            resp.ret_ = replicateHandler_(req.ops_, req.keys_, req.blobs_, keyResults);
-            resp.keyResults_ = std::move(keyResults);
+        const auto ret = ctx->GetRequest<MetaReplicateRequest>(req);
+        if (ret != MMC_OK) {
+            resp.ret_ = ret;
+        } else if (replicateHandler_ != nullptr) {
+            resp.ret_ = replicateHandler_(req, resp.keyResults_);
         } else {
             MMC_LOG_DEBUG("replicateHandler_ is nullptr");
             resp.ret_ = MMC_ERROR;
@@ -434,27 +434,32 @@ Result MetaNetClient::HandleBatchBlobCopy(const NetContextPtr &context)
 
 Result MetaNetClient::HandleBatchStorageStat(const NetContextPtr &context)
 {
-    BatchStorageStatRequest req;
-    BatchStorageStatResponse resp;
-    context->GetRequest<BatchStorageStatRequest>(req);
-    if (batchStorageStatHandler_ == nullptr) {
-        MMC_LOG_ERROR("batchStorageStatHandler_ is nullptr");
-        resp.results_.assign(req.keys_.size(), MMC_SSD_NOT_AVAILABLE);
-        resp.sizes_.assign(req.keys_.size(), 0);
-        return context->Reply(req.msgId, resp);
+    BatchStorageStatRequest request;
+    BatchStorageStatResponse response;
+    const auto readResult = context->GetRequest<BatchStorageStatRequest>(request);
+    std::vector<StorageObjectInfo> infos;
+    Result ret = readResult;
+    if (ret == MMC_OK) {
+        ret = batchStorageStatHandler_ == nullptr
+                  ? MMC_NOT_INITIALIZED
+                  : batchStorageStatHandler_(request.keys_, response.results_, infos, request.withSession_);
     }
-
-    Result ret = batchStorageStatHandler_(req.keys_, resp.results_, resp.sizes_);
-    if (resp.results_.size() != req.keys_.size() || resp.sizes_.size() != req.keys_.size()) {
-        MMC_LOG_ERROR("batch storage stat response size mismatch, keys="
-                      << req.keys_.size() << ", results=" << resp.results_.size() << ", sizes=" << resp.sizes_.size()
-                      << ", ret=" << ret);
-        resp.results_.assign(req.keys_.size(), MMC_ERROR);
-        resp.sizes_.assign(req.keys_.size(), 0);
-    } else if (ret != MMC_OK) {
-        MMC_LOG_WARN("batch storage stat failed, keyCount=" << req.keys_.size() << ", ret=" << ret);
+    if (ret != MMC_OK || infos.size() != request.keys_.size() || response.results_.size() != request.keys_.size()) {
+        const auto batchError = ret == MMC_OK ? MMC_ERROR : ret;
+        MMC_LOG_WARN("Batch storage stat failed, rank:"
+                     << rankId_ << ", ret:" << batchError << ", keyCount:" << request.keys_.size()
+                     << ", resultCount:" << response.results_.size() << ", infoCount:" << infos.size()
+                     << ", handlerRegistered:" << (batchStorageStatHandler_ != nullptr) << ".");
+        response.results_.assign(request.keys_.size(), batchError);
+        infos.assign(request.keys_.size(), {});
     }
-    return context->Reply(req.msgId, resp);
+    response.sizes_.reserve(infos.size());
+    response.sessionIds_.reserve(infos.size());
+    for (auto &info : infos) {
+        response.sizes_.push_back(info.size);
+        response.sessionIds_.push_back(std::move(info.sessionId));
+    }
+    return context->Reply(request.msgId, response);
 }
 
 } // namespace mmc

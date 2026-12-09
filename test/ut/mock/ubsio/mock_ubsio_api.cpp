@@ -82,7 +82,7 @@ extern "C" int32_t UbsioKvCacheRegisterMetaEventCallback(UbsioMetaEventCallbackC
 }
 
 // 写入函数
-extern "C" int32_t UbsioKvCachePut(const char *key, void *buf, size_t length, uint32_t flags)
+extern "C" int32_t UbsioKvCachePut(const char *key, void *buf, size_t length, uint32_t flags, const char *)
 {
     (void)flags;
     if (key == nullptr || buf == nullptr) {
@@ -168,7 +168,7 @@ extern "C" int32_t UbsioKvCacheGetLength(const char *key, size_t *length, uint32
 
 // 批量写入函数
 extern "C" int32_t UbsioKvCacheBatchPut(const char **keys, uint32_t keys_count, void **bufs, size_t *lengths,
-                                        int *results, uint32_t flags)
+                                        int *results, uint32_t flags, const char *const *)
 {
     (void)flags;
     if (keys == nullptr || bufs == nullptr || lengths == nullptr || results == nullptr) {
@@ -297,7 +297,8 @@ extern "C" int32_t UbsioKvCacheBatchGetLength(const char **keys, uint32_t keys_c
     return 0;
 }
 
-extern "C" int32_t UbsioKvCacheBatchStat(const char **keys, uint32_t keysCount, UbsioKvBatchStat *stats, uint32_t flags)
+extern "C" int32_t UbsioKvCacheBatchStat(const char **keys, uint32_t keysCount, UbsioKvBatchStat *stats, uint32_t flags,
+                                         char *const *sessions)
 {
     (void)flags;
     if (keys == nullptr || stats == nullptr) {
@@ -307,6 +308,9 @@ extern "C" int32_t UbsioKvCacheBatchStat(const char **keys, uint32_t keysCount, 
     std::lock_guard<std::mutex> lock(gUbsioMutex);
     for (uint32_t index = 0; index < keysCount; ++index) {
         stats[index] = {};
+        if (sessions != nullptr && sessions[index] != nullptr) {
+            sessions[index][0] = '\0';
+        }
         if (keys[index] == nullptr) {
             stats[index].result = K_MOCK_UBSIO_ERROR;
             continue;

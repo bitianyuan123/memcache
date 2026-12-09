@@ -24,7 +24,7 @@ using namespace testing;
 using namespace std;
 using namespace ock::mmc;
 
-// ==================== LocalFirstAssign strategy tests ====================
+// ==================== AssignByRankOrder strategy tests ====================
 
 class TestLocalFirstStrategy : public testing::Test {
 public:

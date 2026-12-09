@@ -46,6 +46,17 @@ public:
     }
     ~MmcMemObjMeta() override = default;
 
+    // Set only before publication; ownership remains immutable while the object is resident.
+    void SetSessionId(const std::string &sessionId)
+    {
+        sessionId_ = sessionId;
+    }
+
+    const std::string &SessionId() const
+    {
+        return sessionId_;
+    }
+
     /**
      * @brief Add blob info into the mem object,
      * for replicated blob on different rank ids
@@ -208,6 +219,7 @@ private:
 
 private:
     /* make sure the size of this class is 64 bytes */
+    std::string sessionId_;
     uint16_t prot_{0};                        /* prot of the mem object, i.e. accessibility */
     uint8_t priority_{0};                     /* priority of the memory object, used for eviction */
     uint8_t numBlobs_{0};                     /* number of blob that the memory object, i.e. replica count */

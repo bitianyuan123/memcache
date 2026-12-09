@@ -144,7 +144,7 @@ TEST_F(TestMmcServiceError, metaService)
     buffer.offset = 0;
     buffer.len = SIZE_32K;
 
-    mmc_put_options options{0, NATIVE_AFFINITY, 1, {}};
+    mmc_put_options options{0, NATIVE_AFFINITY, 1, {}, nullptr, 0};
     std::fill_n(options.preferredLocalServiceIDs, MAX_BLOB_COPIES, -1);
     ret = mmcc_put(test.c_str(), &buffer, options, 0);
     ASSERT_TRUE(ret == 0);
@@ -178,7 +178,7 @@ TEST_F(TestMmcServiceError, metaService)
         bufs[i].len = SIZE_32K;
     }
     std::vector<int> results(keys_count, -1);
-    ret = mmcc_batch_put(keys, keys_count, bufs, options, 0, results.data());
+    ret = mmcc_batch_put(keys, keys_count, bufs, &options, 0, results.data());
     ASSERT_TRUE(ret == 0);
 
     for (uint32_t i = 0; i < keys_count; ++i) {
@@ -271,7 +271,7 @@ TEST_F(TestMmcServiceError, metaServiceRebuild)
     buffer.offset = 0;
     buffer.len = SIZE_32K;
 
-    mmc_put_options options{0, NATIVE_AFFINITY, 1, {}};
+    mmc_put_options options{0, NATIVE_AFFINITY, 1, {}, nullptr, 0};
     std::fill_n(options.preferredLocalServiceIDs, MAX_BLOB_COPIES, -1);
     ret = mmcc_put(test.c_str(), &buffer, options, 0);
     EXPECT_TRUE(ret == 0);
@@ -306,7 +306,7 @@ TEST_F(TestMmcServiceError, metaServiceRebuild)
         bufs[i].len = SIZE_32K;
     }
     std::vector<int> results(keysCount, -1);
-    ret = mmcc_batch_put(keys, keysCount, bufs, options, 0, results.data());
+    ret = mmcc_batch_put(keys, keysCount, bufs, &options, 0, results.data());
     EXPECT_TRUE(ret == 0);
 
     for (uint32_t i = 0; i < keysCount; ++i) {

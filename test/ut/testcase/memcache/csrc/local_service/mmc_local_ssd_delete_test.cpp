@@ -35,7 +35,7 @@ constexpr size_t kOneRequest = 1;
 constexpr size_t kTwoRequests = 2;
 constexpr int kUnknownEvent = -1;
 
-using BlobMap = std::map<std::string, std::vector<MmcMemBlobDesc>>;
+using BlobMap = std::map<std::string, std::vector<LocalBlobBackup>>;
 
 // Inspect the real recovery map and inject only the transport, without production test hooks.
 template<typename Tag, typename Tag::Type member>
@@ -135,10 +135,10 @@ protected:
     void SetUp() override
     {
         (local_.*GetMember(OptionsMember{})).rankId = kLocalRank;
-        Backups() = {{"ssd-only", {ssd_}},
-                     {"mixed", {dram_, ssd_, hbm_}},
-                     {"dram-only", {dram_}},
-                     {"other-rank", {MmcMemBlobDesc{kOtherRank, 0, kBlobSize, MEDIA_SSD}}}};
+        Backups() = {{"ssd-only", {ssdBackup_}},
+                     {"mixed", {dramBackup_, ssdBackup_, hbmBackup_}},
+                     {"dram-only", {dramBackup_}},
+                     {"other-rank", {{MmcMemBlobDesc{kOtherRank, 0, kBlobSize, MEDIA_SSD}, ""}}}};
     }
 
     BlobMap &Backups()
@@ -163,9 +163,9 @@ protected:
 
     MmcLocalServiceDefault local_{"ssd_delete_test"};
     MmcRef<DeleteEventNetEngine> engine_;
-    const MmcMemBlobDesc ssd_{kLocalRank, 0, kBlobSize, MEDIA_SSD};
-    const MmcMemBlobDesc dram_{kLocalRank, kDramGva, kBlobSize, MEDIA_DRAM};
-    const MmcMemBlobDesc hbm_{kLocalRank, kHbmGva, kBlobSize, MEDIA_HBM};
+    const LocalBlobBackup ssdBackup_{{kLocalRank, 0, kBlobSize, MEDIA_SSD}, "session-a"};
+    const LocalBlobBackup dramBackup_{{kLocalRank, kDramGva, kBlobSize, MEDIA_DRAM}, "session-a"};
+    const LocalBlobBackup hbmBackup_{{kLocalRank, kHbmGva, kBlobSize, MEDIA_HBM}, ""};
 };
 
 TEST_F(MmcLocalSsdDeleteTest, CleansWithoutMetaAndPreservesOtherReplicas)
@@ -175,8 +175,8 @@ TEST_F(MmcLocalSsdDeleteTest, CleansWithoutMetaAndPreservesOtherReplicas)
 
     EXPECT_EQ(Backups().count("ssd-only"), 0U);
     EXPECT_EQ(Backups().count("missing"), 0U);
-    EXPECT_EQ(Backups().at("mixed"), (std::vector<MmcMemBlobDesc>{dram_, hbm_}));
-    EXPECT_EQ(Backups().at("dram-only"), (std::vector<MmcMemBlobDesc>{dram_}));
+    EXPECT_EQ(Backups().at("mixed"), (std::vector<LocalBlobBackup>{dramBackup_, hbmBackup_}));
+    EXPECT_EQ(Backups().at("dram-only"), (std::vector<LocalBlobBackup>{dramBackup_}));
     EXPECT_EQ(Backups().at("other-rank"), otherRank);
 }
 
@@ -192,7 +192,7 @@ TEST_F(MmcLocalSsdDeleteTest, CleansAndUnlocksBeforeBatchedRpc)
                 return false;
             }
             return Backups().count("ssd-only") == 0 &&
-                   Backups().at("mixed") == std::vector<MmcMemBlobDesc>{dram_, hbm_};
+                   Backups().at("mixed") == std::vector<LocalBlobBackup>{dramBackup_, hbmBackup_};
         });
         EXPECT_TRUE(observation.get());
     };
@@ -213,7 +213,7 @@ TEST_F(MmcLocalSsdDeleteTest, TransportFailureDoesNotRestoreLocalBackup)
 
     EXPECT_EQ(engine_->requests.size(), kOneRequest);
     EXPECT_EQ(Backups().count("ssd-only"), 0U);
-    EXPECT_EQ(Backups().at("mixed"), (std::vector<MmcMemBlobDesc>{dram_, hbm_}));
+    EXPECT_EQ(Backups().at("mixed"), (std::vector<LocalBlobBackup>{dramBackup_, hbmBackup_}));
 }
 
 TEST_F(MmcLocalSsdDeleteTest, MetaFailureDoesNotRestoreLocalBackup)
@@ -225,7 +225,7 @@ TEST_F(MmcLocalSsdDeleteTest, MetaFailureDoesNotRestoreLocalBackup)
 
     EXPECT_EQ(engine_->requests.size(), kOneRequest);
     EXPECT_EQ(Backups().count("ssd-only"), 0U);
-    EXPECT_EQ(Backups().at("mixed"), (std::vector<MmcMemBlobDesc>{dram_, hbm_}));
+    EXPECT_EQ(Backups().at("mixed"), (std::vector<LocalBlobBackup>{dramBackup_, hbmBackup_}));
 }
 
 TEST_F(MmcLocalSsdDeleteTest, RepeatedAndMissingKeysStillNotifyMeta)

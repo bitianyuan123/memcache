@@ -1,6 +1,7 @@
 file(GLOB_RECURSE meta_service_src
         ${CMAKE_CURRENT_SOURCE_DIR}/mmc_meta_backup_mgr_test.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/meta_alloc_fragmentation_test.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/session_affinity_allocation_test.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/test_meta_manager.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/rewarm_lock_order_test.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/test_meta_service_net.cpp
@@ -149,7 +150,7 @@ ADD_UNIT_TEST(test_meta_service_unit
         BUILD_FLAGS -fpermissive --coverage
 )
 
-# ALLOC_LOCAL_FIRST strategy unit test — LocalFirstAssign + GetBackendId/GetRanksForBackendId
+# ALLOC_LOCAL_FIRST strategy unit test
 file(GLOB_RECURSE local_first_strategy_src
         ${CMAKE_CURRENT_SOURCE_DIR}/test_local_first_strategy.cpp
 )

@@ -90,6 +90,7 @@
 | 依赖三方库      | <https://gitcode.com/gh_mirrors/ms/msgpack-c.git> | .gitmodules             | <https://gitcode.com/gh_mirrors/ms/msgpack-c.git> | KV事件消息序列化依赖    |
 | 依赖三方库      | <https://gitcode.com/gh_mirrors/li/libzmq.git> | .gitmodules             | <https://gitcode.com/gh_mirrors/li/libzmq.git> | ZMQ通信库（KV事件ZMQ通道传输） |
 | 依赖三方库      | <https://gitcode.com/gh_mirrors/li/libsodium.git> | .gitmodules             | <https://gitcode.com/gh_mirrors/li/libsodium.git> | ZMQ CURVE加密底层依赖 |
+| 依赖三方库 | <https://github.com/Cyan4973/xxHash.git> | .gitmodules | <https://github.com/Cyan4973/xxHash.git> | hash算法，用于session亲和的节点打散 |
 | license 地址 | 不涉及                                           | LICENSE                 | <http://www.apache.org/licenses/>             | license文件       |
 | license 地址 | 不涉及                                           | LICENSE                 | <http://www.apache.org/licenses/LICENSE-2.0>  | license文件       |
 | 代码仓地址      | <https://gitcode.com/Ascend/memcache>         | setup.py                | <https://gitcode.com/Ascend/memcache>         | whl 包仓库地址信息     |

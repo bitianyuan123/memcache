@@ -304,7 +304,7 @@ const std::string &MmcClientDefault::Name() const
     return name_;
 }
 
-Result MmcClientDefault::Put(const char *key, mmc_buffer *buf, mmc_put_options &options, uint32_t flags)
+Result MmcClientDefault::Put(const char *key, mmc_buffer *buf, const mmc_put_options &options, uint32_t flags)
 {
     MMC_VALIDATE_RETURN(bmProxy_ != nullptr, "BmProxy is null", MMC_CLIENT_NOT_INIT);
     MMC_VALIDATE_RETURN(metaNetClient_ != nullptr, "MetaNetClient is null", MMC_CLIENT_NOT_INIT);
@@ -319,9 +319,41 @@ Result MmcClientDefault::Put(const char *key, mmc_buffer *buf, mmc_put_options &
     return Put(key, buffArr, options, flags);
 }
 
-Result MmcClientDefault::PrepareAllocOpt(const uint64_t blobSize, const mmc_put_options &options, uint32_t flags,
-                                         AllocOptions &allocOpt)
+bool ValidateSessionIds(const std::vector<std::string> &sessionIds, size_t keyCount)
 {
+    if (!sessionIds.empty() && sessionIds.size() != keyCount) {
+        MMC_LOG_ERROR("Session count mismatch, sessionCount:" << sessionIds.size() << ", keyCount:" << keyCount << ".");
+        return false;
+    }
+    for (size_t index = 0; index < sessionIds.size(); ++index) {
+        const auto &sessionId = sessionIds[index];
+        if (UNLIKELY(sessionId.size() > MAX_SESSION_ID_BYTES || sessionId.find('\0') != std::string::npos)) {
+            MMC_LOG_ERROR(
+                "Invalid Session ID length or embedded NUL, index:" << index << ", length:" << sessionId.size() << ".");
+            return false;
+        }
+    }
+    return true;
+}
+
+std::vector<const char *> SelectPutRetrySessionIds(const mmc_put_options &options, const std::vector<size_t> &indices)
+{
+    if (options.sessionIds == nullptr) {
+        return {};
+    }
+    std::vector<const char *> selected;
+    selected.reserve(indices.size());
+    for (size_t index : indices) {
+        selected.push_back(options.sessionIds[index]);
+    }
+    return selected;
+}
+
+Result MmcClientDefault::PrepareAllocOpt(const uint64_t blobSize, const mmc_put_options &options, uint32_t flags,
+                                         AllocOptions &allocOpt, size_t keyIndex)
+{
+    const auto *sessionId = options.sessionIds == nullptr ? nullptr : options.sessionIds[keyIndex];
+    allocOpt.sessionId_ = sessionId == nullptr ? "" : sessionId;
     allocOpt.blobSize_ = blobSize;
     allocOpt.numBlobs_ = std::max<uint16_t>(options.replicaNum, 1u);
     allocOpt.mediaType_ = MEDIA_NONE;
@@ -342,10 +374,14 @@ Result MmcClientDefault::PrepareAllocOpt(const uint64_t blobSize, const mmc_put_
     } else {
         allocOpt.preferredRank_.push_back(RankId(options.policy));
     }
+    if (!allocOpt.sessionId_.empty()) {
+        allocOpt.flags_ = (flags & ~0xFFU) | ALLOC_SESSION_AFFINITY;
+        allocOpt.preferredRank_.clear();
+    }
     return MMC_OK;
 }
 
-Result MmcClientDefault::Put(const std::string &key, const MmcBufferArray &bufArr, mmc_put_options &options,
+Result MmcClientDefault::Put(const std::string &key, const MmcBufferArray &bufArr, const mmc_put_options &options,
                              uint32_t flags)
 {
     MMC_VALIDATE_RETURN(bmProxy_ != nullptr, "BmProxy is null", MMC_CLIENT_NOT_INIT);
@@ -369,7 +405,7 @@ Result MmcClientDefault::Put(const std::string &key, const MmcBufferArray &bufAr
     return ret;
 }
 
-Result MmcClientDefault::DoPut(const std::string &key, const MmcBufferArray &bufArr, mmc_put_options &options,
+Result MmcClientDefault::DoPut(const std::string &key, const MmcBufferArray &bufArr, const mmc_put_options &options,
                                uint32_t flags)
 {
     uint64_t operateId = GenerateOperateId(rankId_);
@@ -437,7 +473,7 @@ Result MmcClientDefault::DoPut(const std::string &key, const MmcBufferArray &buf
 }
 
 Result MmcClientDefault::BatchPut(const std::vector<std::string> &keys, const std::vector<mmc_buffer> &bufs,
-                                  mmc_put_options &options, uint32_t flags, std::vector<int> &batchResult)
+                                  const mmc_put_options &options, uint32_t flags, std::vector<int> &batchResult)
 {
     MMC_VALIDATE_RETURN(bmProxy_ != nullptr, "BmProxy is null", MMC_CLIENT_NOT_INIT);
     MMC_VALIDATE_RETURN(metaNetClient_ != nullptr, "MetaNetClient is null", MMC_CLIENT_NOT_INIT);
@@ -460,7 +496,7 @@ Result MmcClientDefault::BatchPut(const std::vector<std::string> &keys, const st
 }
 
 Result MmcClientDefault::BatchPut(const std::vector<std::string> &keys, const std::vector<MmcBufferArray> &bufArrs,
-                                  mmc_put_options &options, uint32_t flags, std::vector<int> &batchResult)
+                                  const mmc_put_options &options, uint32_t flags, std::vector<int> &batchResult)
 {
     MMC_VALIDATE_RETURN(bmProxy_ != nullptr, "BmProxy is null", MMC_CLIENT_NOT_INIT);
     MMC_VALIDATE_RETURN(metaNetClient_ != nullptr, "MetaNetClient is null", MMC_CLIENT_NOT_INIT);
@@ -503,7 +539,10 @@ Result MmcClientDefault::BatchPut(const std::vector<std::string> &keys, const st
                 break;
             }
         }
+        const auto retrySessionIds = SelectPutRetrySessionIds(options, retryIndices);
         mmc_put_options retryOptions = options;
+        retryOptions.sessionIds = retrySessionIds.empty() ? nullptr : retrySessionIds.data();
+        retryOptions.sessionIdCount = retrySessionIds.size();
         std::fill(std::begin(retryOptions.preferredLocalServiceIDs), std::end(retryOptions.preferredLocalServiceIDs),
                   -1);
         // 初值沿用各 key 的原错误码：重试轮 alloc RPC 失败早退时不覆盖原失败语义
@@ -555,15 +594,16 @@ bool ShouldContinuePutRetry(Result roundRet, const std::vector<size_t> &retryInd
 }
 
 Result MmcClientDefault::DoBatchPut(const std::vector<std::string> &keys, const std::vector<MmcBufferArray> &bufArrs,
-                                    mmc_put_options &options, uint32_t flags, std::vector<int> &batchResult)
+                                    const mmc_put_options &options, uint32_t flags, std::vector<int> &batchResult)
 {
     // alloc blobs
     uint64_t operateId = GenerateOperateId(rankId_);
     BatchAllocRequest request(keys, {}, flags, operateId, rankId_);
     for (const auto &bufArr : bufArrs) {
         AllocOptions tmpAllocOptions{};
-        MMC_VALIDATE_RETURN(PrepareAllocOpt(bufArr.TotalSize(), options, flags, tmpAllocOptions) == MMC_OK,
-                            "option param error", MMC_ERROR);
+        MMC_VALIDATE_RETURN(
+            PrepareAllocOpt(bufArr.TotalSize(), options, flags, tmpAllocOptions, request.options_.size()) == MMC_OK,
+            "option param error", MMC_ERROR);
         request.options_.emplace_back(std::move(tmpAllocOptions));
     }
     MMC_LOG_DEBUG("ClientBatchPut: keys=" << keys.size() << ", caller rankId=" << rankId_
@@ -1555,8 +1595,8 @@ Result MmcClientDefault::BatchMalloc(const std::vector<std::string> &keys, const
     BatchAllocRequest request(keys, {}, flags, operateId, rankId_, leaseTtlMs);
     for (const auto &size : sizes) {
         AllocOptions tmpAllocOptions{};
-        MMC_VALIDATE_RETURN(PrepareAllocOpt(size, options, flags, tmpAllocOptions) == MMC_OK, "option param error",
-                            MMC_ERROR);
+        MMC_VALIDATE_RETURN(PrepareAllocOpt(size, options, flags, tmpAllocOptions, request.options_.size()) == MMC_OK,
+                            "option param error", MMC_ERROR);
         request.options_.emplace_back(std::move(tmpAllocOptions));
     }
     BatchAllocResponse allocResponse{};

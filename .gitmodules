@@ -30,3 +30,6 @@
 	path = 3rdparty/libsodium
 	url = https://gitcode.com/gh_mirrors/li/libsodium.git
 	branch = tags/1.0.21-FINAL
+[submodule "3rdparty/xxHash"]
+	path = 3rdparty/xxHash
+	url = https://github.com/Cyan4973/xxHash.git

@@ -57,22 +57,22 @@ public:
 
     const std::string &Name() const;
 
-    Result Put(const char *key, mmc_buffer *buf, mmc_put_options &options, uint32_t flags);
+    Result Put(const char *key, mmc_buffer *buf, const mmc_put_options &options, uint32_t flags);
 
     Result Get(const char *key, mmc_buffer *buf, uint32_t flags);
 
-    Result Put(const std::string &key, const MmcBufferArray &bufArr, mmc_put_options &options, uint32_t flags);
+    Result Put(const std::string &key, const MmcBufferArray &bufArr, const mmc_put_options &options, uint32_t flags);
 
     Result Get(const std::string &key, const MmcBufferArray &bufArr, uint32_t flags);
 
-    Result BatchPut(const std::vector<std::string> &keys, const std::vector<mmc_buffer> &bufs, mmc_put_options &options,
-                    uint32_t flags, std::vector<int> &batchResult);
+    Result BatchPut(const std::vector<std::string> &keys, const std::vector<mmc_buffer> &bufs,
+                    const mmc_put_options &options, uint32_t flags, std::vector<int> &batchResult);
 
     Result BatchGet(const std::vector<std::string> &keys, std::vector<mmc_buffer> &bufs, uint32_t flags,
                     std::vector<int> &batchResult);
 
     Result BatchPut(const std::vector<std::string> &keys, const std::vector<MmcBufferArray> &bufArrs,
-                    mmc_put_options &options, uint32_t flags, std::vector<int> &batchResult);
+                    const mmc_put_options &options, uint32_t flags, std::vector<int> &batchResult);
 
     Result BatchGet(const std::vector<std::string> &keys, const std::vector<MmcBufferArray> &bufArrs, uint32_t flags,
                     std::vector<int> &batchResult);
@@ -187,14 +187,14 @@ private:
 
     inline uint32_t RankId(const affinity_policy &policy);
     Result PrepareAllocOpt(const uint64_t blobSize, const mmc_put_options &options, uint32_t flags,
-                           AllocOptions &allocOpt);
+                           AllocOptions &allocOpt, size_t keyIndex = 0);
     Result PrepareBlob(const MmcBufferArray &bufArr, const MmcMemBlobDesc &blob, MediaType &mediaType,
                        BatchCopyDesc &copyDesc, bool blobIsSrc);
     Result PrepareMultiBlobs(const MmcBufferArray &bufArr, const std::vector<MmcMemBlobDesc> &blobs,
                              MediaType &mediaType, BatchCopyDesc &copyDesc, bool blobIsSrc);
-    Result DoPut(const std::string &key, const MmcBufferArray &bufArr, mmc_put_options &options, uint32_t flags);
+    Result DoPut(const std::string &key, const MmcBufferArray &bufArr, const mmc_put_options &options, uint32_t flags);
     Result DoBatchPut(const std::vector<std::string> &keys, const std::vector<MmcBufferArray> &bufArrs,
-                      mmc_put_options &options, uint32_t flags, std::vector<int> &batchResult);
+                      const mmc_put_options &options, uint32_t flags, std::vector<int> &batchResult);
     Result PutData2Blobs(const std::vector<std::string> &keys, const std::vector<MmcBufferArray> &bufArrs,
                          const BatchAllocResponse &allocResponse, std::vector<int> &batchResult);
     Result RegisterBatchAllocBlobs(const std::string &key, const std::vector<MmcMemBlobDesc> &blobs, uint64_t operateId,
@@ -261,6 +261,9 @@ uint32_t MmcClientDefault::RankId(const affinity_policy &policy)
         return 0;
     }
 }
+
+bool ValidateSessionIds(const std::vector<std::string> &sessionIds, size_t keyCount);
+std::vector<const char *> SelectPutRetrySessionIds(const mmc_put_options &options, const std::vector<size_t> &indices);
 
 // -2017（MemFabric 透传：GVA 注册不存在/已卸载）时可重试。
 bool IsHybmCopyRetryable(Result ret);

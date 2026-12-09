@@ -36,10 +36,8 @@ typedef struct {
     uint32_t keyLen;
 } UbsioMetaEventC;
 
-constexpr uint32_t UBSIO_KV_MAX_KEY_SIZE = 256;
-
 typedef struct {
-    char key[UBSIO_KV_MAX_KEY_SIZE]; /* Null-terminated key; maximum key length is 255 bytes. */
+    char key[UBSIO_KV_MAX_KEY_SIZE]; /* Null-terminated key; maximum key length is 256 bytes. */
     uint32_t keyLen;                 /* Key length in bytes, excluding the trailing null byte. */
     uint32_t reserved;               /* Reserved for ABI extension; callers must ignore it. */
     uint64_t valueLen;               /* Object value length in bytes. */
@@ -47,19 +45,19 @@ typedef struct {
 
 using ubsioMetaEventCallbackFunc = void (*)(void *context, const UbsioMetaEventC *events, uint32_t count);
 using ubsioClientInitFunc = int32_t (*)(int32_t);
-using ubsioPutFunc = int32_t (*)(const char *, void *, size_t, uint32_t);
+using ubsioPutFunc = int32_t (*)(const char *, void *, size_t, uint32_t, const char *);
 using ubsioGetFunc = int32_t (*)(const char *, void *, size_t, uint32_t);
 using ubsioExistFunc = bool (*)(const char *, uint32_t);
 using ubsioDeleteFunc = int32_t (*)(const char *, uint32_t);
 using ubsioGetLengthFunc = int32_t (*)(const char *, size_t *, uint32_t);
-using ubsioBatchPutFunc = int32_t (*)(const char **, uint32_t, void **, size_t *, int *, uint32_t);
+using ubsioBatchPutFunc = int32_t (*)(const char **, uint32_t, void **, size_t *, int *, uint32_t, const char *const *);
 using ubsioBatchGetFunc = int32_t (*)(const char **, uint32_t, void **, size_t *, int *, uint32_t);
 using ubsioBatchGetWithHbmFunc = int32_t (*)(const char *const *, uint32_t, const uint8_t *, void *const *const *,
                                              const size_t *const *, const uint32_t *, int *);
 using ubsioBatchExistFunc = int32_t (*)(const char **, uint32_t, bool *, uint32_t);
 using ubsioBatchDeleteFunc = int32_t (*)(const char **, uint32_t, int32_t *, uint32_t);
 using ubsioBatchGetLengthFunc = int32_t (*)(const char **, uint32_t, size_t *, int32_t *, uint32_t);
-using ubsioBatchStatFunc = int32_t (*)(const char **, uint32_t, UbsioKvBatchStat *, uint32_t);
+using ubsioBatchStatFunc = int32_t (*)(const char **, uint32_t, UbsioKvBatchStat *, uint32_t, char *const *);
 using ubsioBatchFreeAddressFunc = int32_t (*)(void **, uint32_t);
 using ubsioGetResourceInfoFunc = int32_t (*)(UbsioResourceInfo *);
 using ubsioGetInitInfoFunc = int32_t (*)(UbsioInitInfo *);
@@ -82,12 +80,13 @@ public:
         return pUbsioGetInitInfo ? pUbsioGetInitInfo(&info) : MMC_NOT_INITIALIZED;
     }
 
-    static inline Result UbsioPut(const char *key, void *buf, size_t length, uint32_t flags)
+    static inline Result UbsioPut(const char *key, void *buf, size_t length, uint32_t flags,
+                                  const char *session = nullptr)
     {
         if (pUbsioPut == nullptr) {
             return MMC_NOT_INITIALIZED;
         }
-        return pUbsioPut(key, buf, length, flags);
+        return pUbsioPut(key, buf, length, flags, session);
     }
 
     static inline Result UbsioGet(const char *key, void *buf, size_t length, uint32_t flags)
@@ -123,12 +122,12 @@ public:
     }
 
     static inline Result UbsioBatchPut(const char **keys, uint32_t keys_count, void **bufs, size_t *lengths,
-                                       int *results, uint32_t flags)
+                                       int *results, uint32_t flags, const char *const *sessions = nullptr)
     {
         if (pUbsioBatchPut == nullptr) {
             return MMC_NOT_INITIALIZED;
         }
-        return pUbsioBatchPut(keys, keys_count, bufs, lengths, results, flags);
+        return pUbsioBatchPut(keys, keys_count, bufs, lengths, results, flags, sessions);
     }
 
     static inline Result UbsioBatchGet(const char **keys, uint32_t keys_count, void **bufs, size_t *lengths,
@@ -174,12 +173,13 @@ public:
         return pUbsioBatchGetLength(keys, keys_count, lengths, results, flags);
     }
 
-    static inline Result UbsioBatchStat(const char **keys, uint32_t keysCount, UbsioKvBatchStat *stats, uint32_t flags)
+    static inline Result UbsioBatchStat(const char **keys, uint32_t keysCount, UbsioKvBatchStat *stats, uint32_t flags,
+                                        char *const *sessions = nullptr)
     {
         if (pUbsioBatchStat == nullptr) {
             return MMC_NOT_INITIALIZED;
         }
-        return pUbsioBatchStat(keys, keysCount, stats, flags);
+        return pUbsioBatchStat(keys, keysCount, stats, flags, sessions);
     }
 
     static inline Result UbsioBatchFreeAddress(void **bufs, uint32_t keys_count)

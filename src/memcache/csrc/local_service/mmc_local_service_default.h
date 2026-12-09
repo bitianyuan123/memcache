@@ -13,7 +13,10 @@
 #define MEM_FABRIC_MMC_LOCAL_SERVICE_DEFAULT_H
 
 #include <ctime>
+#include <map>
+#include <string>
 #include <utility>
+#include <vector>
 
 #include "mmc_meta_net_client.h"
 #include "mmc_msg_client_meta.h"
@@ -32,6 +35,16 @@ constexpr int UBSIO_EVENT_POOL_SIZE = 4;
 // Best-effort timeout for BM unregister during shutdown. MetaService auto-cleans
 // registration on link break (ClearResource), so a short timeout suffices.
 constexpr int BM_UNREGISTER_TIMEOUT_SECOND = 5;
+
+struct LocalBlobBackup {
+    MmcMemBlobDesc desc;
+    std::string sessionId;
+
+    friend bool operator==(const LocalBlobBackup &lhs, const LocalBlobBackup &rhs)
+    {
+        return lhs.desc == rhs.desc && lhs.sessionId == rhs.sessionId;
+    }
+};
 
 class MmcLocalServiceDefault : public MmcLocalService {
 public:
@@ -55,8 +68,7 @@ public:
 
     Result DestroyBm();
 
-    Result UpdateMetaBackup(const std::vector<uint32_t> &ops, const std::vector<std::string> &keys,
-                            const std::vector<MmcMemBlobDesc> &blobs, std::vector<Result> &keyResults);
+    Result UpdateMetaBackup(const MetaReplicateRequest &request, std::vector<Result> &results);
 
     Result CopyBlob(const std::string &key, const MmcMemBlobDesc &src, const MmcMemBlobDesc &dst);
 
@@ -64,7 +76,7 @@ public:
                                       const std::vector<MmcMemBlobDesc> &dstBlobs);
 
     Result BatchStorageStat(const std::vector<std::string> &keys, std::vector<Result> &results,
-                            std::vector<uint64_t> &sizes);
+                            std::vector<StorageObjectInfo> &infos, bool withSession = true);
 
     Result BlobDelete(const std::string &key, const MmcMemBlobDesc &blob);
 
@@ -81,11 +93,14 @@ public:
     inline MetaNetClientPtr GetMetaClient() const;
 
 private:
+    using BlobBackupMap = std::map<std::string, std::vector<LocalBlobBackup>>;
+
     struct BatchIoParams {
         std::vector<std::string> keys;
         std::vector<void *> vas;
         std::vector<size_t> sizes;
         std::vector<size_t> validIdx;
+        std::vector<std::string> sessionIds;
     };
 
     Result UnregisterBm();
@@ -106,7 +121,8 @@ private:
     size_t RemoveLocalSsdBackups(const std::vector<std::string> &keys);
 
     std::vector<size_t> ProcessBackupMetadata(const std::vector<uint32_t> &ops, const std::vector<std::string> &keys,
-                                              const std::vector<MmcMemBlobDesc> &blobs, size_t length,
+                                              const std::vector<MmcMemBlobDesc> &blobs,
+                                              const std::vector<std::string> &sessionIds,
                                               std::vector<Result> &keyResults);
 
     void CollectFlushParams(const std::vector<size_t> &indices, const std::vector<std::string> &keys,
@@ -117,14 +133,17 @@ private:
                              std::vector<Result> &keyResults);
 
     void BatchFlushToSsd(const std::vector<size_t> &indices, const std::vector<std::string> &keys,
-                         const std::vector<MmcMemBlobDesc> &blobs, std::vector<Result> &keyResults);
+                         const std::vector<MmcMemBlobDesc> &blobs, std::vector<Result> &keyResults,
+                         const std::vector<std::string> &sessionIds = {});
+
+    // Caller holds blobMutex_ for the following resident backup helpers.
+    std::string GetBackupSessionId(const std::string &key, const MmcMemBlobDesc &blob) const;
+    bool EraseBackup(const std::string &key, const MmcMemBlobDesc &blob);
 
     Result RecoverBlob(const MmcUbsIoProxyPtr &ubsIoProxy);
 
-    std::pair<size_t, size_t>
-    UpdateSsdRebuildBatch(std::map<std::string, std::vector<MmcMemBlobDesc>>::iterator &it,
-                          const std::map<std::string, std::vector<MmcMemBlobDesc>>::iterator &batchEnd,
-                          const bool *exists);
+    std::pair<size_t, size_t> UpdateSsdRebuildBatch(BlobBackupMap::iterator &it,
+                                                    const BlobBackupMap::iterator &batchEnd, const bool *exists);
 
     void RegisterBaseInfo(BmRegisterRequest &req);
 
@@ -139,7 +158,7 @@ private:
     std::atomic<bool> stopRequested_{false};
     std::string name_;
     mmc_local_service_config_t options_;
-    std::map<std::string, std::vector<MmcMemBlobDesc>> blobMap_;
+    BlobBackupMap blobMap_;
     const int32_t blobRebuildSendMaxCount = 10240;
 
     std::string ResolveBackendId();

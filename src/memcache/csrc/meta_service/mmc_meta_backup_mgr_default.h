@@ -52,6 +52,7 @@ struct MMCMetaBackUpConfDefault : public MMCMetaBackUpConf {
     std::function<bool(uint32_t)> isSsdAvailableFunc_;
     std::function<Result(const std::string &, const MmcMemBlobDesc &, BackupReadLease &)> acquireReadLease;
     std::function<void(const BackupReadLease &)> releaseReadLease;
+    std::function<std::string(const std::string &, const MmcMemBlobDesc &)> getSessionId;
     std::function<void(uint32_t, const std::vector<std::pair<std::string, MmcMemBlobDesc>> &)> onAsyncFlushComplete_;
 
     explicit MMCMetaBackUpConfDefault(MetaNetServerPtr serverPtr) : serverPtr_(serverPtr) {}
@@ -96,6 +97,7 @@ public:
         onAsyncFlushComplete_ = defaultPtr->onAsyncFlushComplete_;
         acquireReadLease_ = defaultPtr->acquireReadLease;
         releaseReadLease_ = defaultPtr->releaseReadLease;
+        getSessionId_ = defaultPtr->getSessionId;
         // Backup RPCs can block for up to 60 seconds. Keep them off the latency-sensitive rewarm pool.
         backupPool_ = MmcMakeRef<MmcThreadPool>("backup_pool", META_BACKUP_POOL_BASE);
         MMC_ASSERT_LOG_AND_RETURN(backupPool_ != nullptr, "backupPool_ is nullptr", MMC_MALLOC_FAILED);
@@ -195,6 +197,7 @@ private:
     std::function<bool(uint32_t)> isSsdAvailableFunc_;
     std::function<Result(const std::string &, const MmcMemBlobDesc &, BackupReadLease &)> acquireReadLease_;
     std::function<void(const BackupReadLease &)> releaseReadLease_;
+    std::function<std::string(const std::string &, const MmcMemBlobDesc &)> getSessionId_;
     std::function<void(uint32_t, const std::vector<std::pair<std::string, MmcMemBlobDesc>> &)> onAsyncFlushComplete_;
 };
 } // namespace mmc

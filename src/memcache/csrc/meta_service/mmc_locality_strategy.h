@@ -93,17 +93,17 @@ public:
         return RandomAssign(allocators, tmpAllocReq, blobs, excludeRanks, drainingFlags, unavailableFlags);
     }
 
-    static Result LocalFirstAssign(const MmcAllocators &allocators, const AllocOptions &allocReq,
-                                   std::vector<MmcMemBlobPtr> &blobs, std::unordered_set<uint32_t> &excludeRanks,
-                                   const std::vector<std::atomic<bool>> &drainingFlags,
-                                   const std::vector<std::atomic<bool>> &unavailableFlags)
+    static Result AssignByRankOrder(const MmcAllocators &allocators, const AllocOptions &allocReq,
+                                    std::vector<MmcMemBlobPtr> &blobs, std::unordered_set<uint32_t> &excludeRanks,
+                                    const std::vector<std::atomic<bool>> &drainingFlags,
+                                    const std::vector<std::atomic<bool>> &unavailableFlags)
     {
         if (allocators.empty()) {
             MMC_LOG_ERROR("Cannot allocate blob, allocators empty");
             return MMC_ERROR;
         }
         if (allocReq.preferredRank_.empty()) {
-            MMC_LOG_ERROR("Cannot allocate blob, preferredRank_ empty for ALLOC_LOCAL_FIRST");
+            MMC_LOG_ERROR("Cannot allocate blob, preferred ranks empty, flags:" << allocReq.flags_ << ".");
             return MMC_ERROR;
         }
         size_t allocatedCount = 0;
@@ -116,15 +116,15 @@ public:
             location.rank_ = rank;
             auto it = allocators.find(location);
             if (it == allocators.end()) {
-                MMC_LOG_DEBUG("ALLOC_LOCAL_FIRST: allocator not found for rank " << rank << ", mediaType "
-                                                                                 << location.mediaType_);
+                MMC_LOG_DEBUG("AssignByRankOrder: allocator not found, rank:" << rank << ", mediaType:"
+                                                                              << location.mediaType_ << ".");
                 continue;
             }
             MmcMemBlobPtr blob = it->second->Alloc(allocReq.blobSize_);
             if (blob != nullptr) {
-                MMC_LOG_DEBUG("LocalFirstAssign: blob[" << allocatedCount << "] allocated on rank=" << rank
-                                                        << ", mediaType=" << location.mediaType_
-                                                        << ", blobSize=" << allocReq.blobSize_);
+                MMC_LOG_DEBUG("AssignByRankOrder: blob[" << allocatedCount << "] allocated on rank=" << rank
+                                                         << ", mediaType=" << location.mediaType_
+                                                         << ", blobSize=" << allocReq.blobSize_ << ".");
                 excludeRanks.insert(rank);
                 blobs.push_back(blob);
                 allocatedCount++;
@@ -134,12 +134,15 @@ public:
             }
         }
         if (allocatedCount < allocReq.numBlobs_) {
-            MMC_LOG_WARN("ALLOC_LOCAL_FIRST: failed to allocate all blobs on local ranks. Requested: "
-                         << allocReq.numBlobs_ << ", allocated: " << allocatedCount << ", fallback to ALLOC_RANDOM");
+            if (!allocReq.sessionNodeProbe_) {
+                MMC_LOG_WARN("Preferred rank allocation failed, requested:" << allocReq.numBlobs_
+                                                                            << ", allocated:" << allocatedCount
+                                                                            << ", flags:" << allocReq.flags_ << ".");
+            }
             return MMC_ERROR;
         }
-        MMC_LOG_DEBUG("ALLOC_LOCAL_FIRST LocalFirstAssign: allocated " << allocatedCount << " blobs of size "
-                                                                       << allocReq.blobSize_);
+        MMC_LOG_DEBUG("AssignByRankOrder: allocated " << allocatedCount << " blobs of size " << allocReq.blobSize_
+                                                      << ".");
         return MMC_OK;
     }
 

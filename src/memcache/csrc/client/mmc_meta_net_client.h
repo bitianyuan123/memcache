@@ -17,6 +17,7 @@
 #include <chrono>
 #include <thread>
 
+#include "mmc_types.h"
 #include "mmc_local_common.h"
 #include "mmc_net_engine.h"
 #include "mmc_blob_common.h"
@@ -30,18 +31,18 @@ constexpr int SYNC_CALL_INTERVAL = 200;
 constexpr int FIRST_RETRY = 1;
 constexpr int RETRY_LOG_INTERVAL = 10;
 
+struct MetaReplicateRequest;
 using ClientRetryHandler = std::function<int32_t(void)>;
-using ClientReplicateHandler =
-    std::function<int32_t(const std::vector<uint32_t> &ops, const std::vector<std::string> &keys,
-                          const std::vector<MmcMemBlobDesc> &blobs, std::vector<Result> &keyResults)>;
+using ClientReplicateHandler = std::function<Result(const MetaReplicateRequest &, std::vector<Result> &)>;
 using ClientBlobCopyHandler =
     std::function<int32_t(const std::string &key, const MmcMemBlobDesc &src, const MmcMemBlobDesc &dst)>;
 using ClientBlobDeleteHandler = std::function<int32_t(const std::string &key, const MmcMemBlobDesc &blob)>;
 using ClientBatchBlobCopyHandler =
     std::function<std::vector<Result>(const std::vector<std::string> &keys, const std::vector<MmcMemBlobDesc> &srcBlobs,
                                       const std::vector<MmcMemBlobDesc> &dstBlobs)>;
-using ClientBatchStorageStatHandler = std::function<Result(const std::vector<std::string> &keys,
-                                                           std::vector<Result> &results, std::vector<uint64_t> &sizes)>;
+using ClientBatchStorageStatHandler =
+    std::function<Result(const std::vector<std::string> &keys, std::vector<Result> &results,
+                         std::vector<StorageObjectInfo> &infos, bool withSession)>;
 using UrlResolver = std::function<bool(const std::string &url, std::string &ip, uint16_t &port)>;
 using DiscoverUrlFunc = std::function<std::string()>;
 class MetaNetClient : public MmcReferable {

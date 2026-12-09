@@ -61,7 +61,8 @@ public:
         std::unordered_set<uint32_t> uniqueRanks(allocOpt.preferredRank_.begin(), allocOpt.preferredRank_.end());
         // ALLOC_LOCAL_FIRST: preferredRank_是候选本地rank集合，不需要numBlobs>=preferredRank_.size()
         bool isLocalFirst = (allocOpt.flags_ & 0xFF) == ALLOC_LOCAL_FIRST;
-        if ((!isLocalFirst && allocOpt.numBlobs_ < allocOpt.preferredRank_.size()) ||
+        const bool isSession = (allocOpt.flags_ & 0xFFU) == ALLOC_SESSION_AFFINITY;
+        if ((!isLocalFirst && !isSession && allocOpt.numBlobs_ < allocOpt.preferredRank_.size()) ||
             uniqueRanks.size() != allocOpt.preferredRank_.size()) {
             MMC_LOG_ERROR("Invalid alloc option: " << allocOpt);
             return MMC_ERROR;
@@ -87,6 +88,14 @@ public:
             }
         }
         globalAllocLock_.LockRead();
+        if (isSession) {
+            const auto ret = InnerAlloc(allocReq, blobs, excludeRanks);
+            globalAllocLock_.UnlockRead();
+            if (ret != MMC_OK) {
+                Free(blobs);
+            }
+            return ret;
+        }
         // ALLOC_LOCAL_FIRST: preferredRank_已被HandleAlloc扩展为同节点所有rank，
         if (isLocalFirst) {
             auto ret = InnerAlloc(allocReq, blobs, excludeRanks);
@@ -840,9 +849,10 @@ private:
                                                         unavailableFlags_);
                 break;
 
+            case ALLOC_SESSION_AFFINITY:
             case ALLOC_LOCAL_FIRST:
-                ret = MmcLocalityStrategy::LocalFirstAssign(allocators_, allocReq, blobs, excludeRanks, drainingFlags_,
-                                                            unavailableFlags_);
+                ret = MmcLocalityStrategy::AssignByRankOrder(allocators_, allocReq, blobs, excludeRanks, drainingFlags_,
+                                                             unavailableFlags_);
                 break;
 
             default:

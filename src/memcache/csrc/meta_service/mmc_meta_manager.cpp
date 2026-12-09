@@ -38,6 +38,8 @@
 namespace ock {
 namespace mmc {
 
+extern thread_local std::mt19937 gExpandRanksRng;
+
 constexpr int TIMEOUT_SECOND = 60;
 constexpr int BATCH_STORAGE_STAT_RPC_TIMEOUT_SECOND = 1;
 
@@ -394,7 +396,8 @@ Result MmcMetaManager::GetByRank(const std::vector<std::string> &keys, uint64_t 
     return classifyRet;
 }
 
-void MmcMetaManager::PrepareBatchRewarmBlob(size_t index, uint64_t storageSize, GetByRankContext &context)
+void MmcMetaManager::PrepareBatchRewarmBlob(size_t index, const StorageObjectInfo &info, const AllocOptions &allocOpt,
+                                            GetByRankContext &context)
 {
     const std::string &key = context.keys[index];
     MmcMemMetaDesc &objMeta = context.objMetas[index];
@@ -407,10 +410,21 @@ void MmcMetaManager::PrepareBatchRewarmBlob(size_t index, uint64_t storageSize, 
         return;
     }
 
-    AllocOptions allocOpt{storageSize, kSingleBlobCount, MEDIA_DRAM, {}, 0};
+    if (allocOpt.preparationResult_ != MMC_OK) {
+        MMC_LOG_WARN("Prepare storage Session allocation failed, ret:" << allocOpt.preparationResult_ << ".");
+        return;
+    }
+    auto memObj = NewMemObjMeta(key);
+    if (memObj == nullptr) {
+        MMC_LOG_WARN("Separated rewarm failed to create meta, key=" << key << ".");
+        MmcMetaMetricManager::GetInstance().IncrementRewarmFailCounter(context.opRankId);
+        return;
+    }
+    memObj->SetSessionId(info.sessionId);
+    const uint64_t storageSize = info.size;
     // 先由 allocator 决定 DRAM Blob 的实际归属，再使用 Blob 自带的 rank 调用同 rank 的 UBSIO。
     std::vector<MmcMemBlobPtr> newBlobs;
-    Result ret = globalAllocator_->Alloc(allocOpt, newBlobs);
+    Result ret = AllocWithNodeFallback(allocOpt, newBlobs);
     if (ret != MMC_OK || newBlobs.empty()) {
         MMC_LOG_WARN("Separated rewarm DRAM alloc failed for key=" << key << ", size=" << storageSize
                                                                    << ", ret=" << ret);
@@ -429,12 +443,11 @@ void MmcMetaManager::PrepareBatchRewarmBlob(size_t index, uint64_t storageSize, 
         return;
     }
 
-    auto memObj = NewMemObjMeta(key);
     // attachToIndex=false：未发布的在途对象不入索引链，发布成功后补挂（见 AttachLinkedBlobs）
-    if (memObj == nullptr || memObj->AddBlob(pendingBlob, false) != MMC_OK) {
+    if (memObj->AddBlob(pendingBlob, false) != MMC_OK) {
         pendingBlob->UpdateState(key, blobRank, 0, MMC_WRITE_FAIL);
         globalAllocator_->Free(newBlobs);
-        MMC_LOG_WARN("Separated rewarm failed to create meta or add blob, key=" << key);
+        MMC_LOG_WARN("Separated rewarm failed to add blob, key=" << key << ".");
         MmcMetaMetricManager::GetInstance().IncrementRewarmFailCounter(blobRank);
         return;
     }
@@ -592,7 +605,6 @@ void MmcMetaManager::ClassifyAndGroupMetaKeys(GetByRankContext &context)
 
 Result MmcMetaManager::ClassifyStorageMisses(GetByRankContext &context)
 {
-    const auto &keys = context.keys;
     if (context.missingIndexes.empty()) {
         return MMC_OK;
     }
@@ -600,29 +612,33 @@ Result MmcMetaManager::ClassifyStorageMisses(GetByRankContext &context)
     std::vector<std::string> missingKeys;
     missingKeys.reserve(context.missingIndexes.size());
     for (size_t index : context.missingIndexes) {
-        missingKeys.push_back(keys[index]);
+        missingKeys.push_back(context.keys[index]);
     }
-
-    std::vector<Result> statResults(missingKeys.size(), MMC_OK);
-    std::vector<uint64_t> statSizes;
-    statSizes.reserve(missingKeys.size());
-    if (context.sizes.empty()) {
-        Result statRet = BatchStorageStatRpc(missingKeys, statResults, statSizes, context.opRankId);
-        if (statRet != MMC_OK) {
-            return statRet;
+    std::vector<Result> results(missingKeys.size(), MMC_OK);
+    std::vector<StorageObjectInfo> infos;
+    if (context.storageInfos.empty()) {
+        const auto result =
+            BatchStorageStatRpc(BatchStorageStatRequest(std::move(missingKeys)), results, infos, context.opRankId);
+        if (result != MMC_OK) {
+            return result;
         }
     } else {
+        infos.reserve(context.missingIndexes.size());
         for (size_t index : context.missingIndexes) {
-            statSizes.push_back(context.sizes[index]);
+            infos.push_back(context.storageInfos[index]);
         }
     }
-
+    const auto options = PrepareStorageAllocations(infos);
     for (size_t index = 0; index < context.missingIndexes.size(); ++index) {
         const size_t keyIndex = context.missingIndexes[index];
-        if (statResults[index] != MMC_OK) {
+        if (results[index] != MMC_OK) {
             continue;
         }
-        PrepareBatchRewarmBlob(keyIndex, statSizes[index], context);
+        if (!context.sizes.empty() && context.sizes[keyIndex] != infos[index].size) {
+            MMC_LOG_WARN("Storage object size changed before rewarm, item:" << keyIndex << ".");
+            continue;
+        }
+        PrepareBatchRewarmBlob(keyIndex, infos[index], options[index], context);
     }
     return MMC_OK;
 }
@@ -1186,7 +1202,7 @@ Result MmcMetaManager::AllocWithForceEvict(const AllocOptions &allocOpt, MediaTy
         if (releasedCount == 0) {
             break;
         }
-        ret = globalAllocator_->Alloc(allocOpt, blobs);
+        ret = AllocWithNodeFallback(allocOpt, blobs);
         if (ret == MMC_OK) {
             break;
         }
@@ -1572,6 +1588,33 @@ void MmcMetaManager::DefragEvictForRank(MediaType media, MmcLocation loc,
                                              << "%");
 }
 
+// session亲和做节点的延迟打散，每次只打散一个节点的ranks，减少多节点shuffle带来的性能影响
+Result MmcMetaManager::AllocWithNodeFallback(const AllocOptions &options, std::vector<MmcMemBlobPtr> &blobs)
+{
+    if (options.sessionNodeEnds_.empty()) {
+        return globalAllocator_->Alloc(options, blobs);
+    }
+
+    AllocOptions attempt{options.blobSize_, options.numBlobs_, options.mediaType_, {}, options.flags_};
+    attempt.sessionId_ = options.sessionId_;
+    for (size_t nodeEnd : options.sessionNodeEnds_) {
+        const size_t offset = attempt.preferredRank_.size();
+        attempt.preferredRank_.insert(attempt.preferredRank_.end(), options.preferredRank_.begin() + offset,
+                                      options.preferredRank_.begin() + nodeEnd);
+        if (offset != 0) {
+            std::shuffle(attempt.preferredRank_.begin() + offset, attempt.preferredRank_.end(), gExpandRanksRng);
+        }
+        // Retain earlier nodes so replicas can span nodes; only the final exhaustion logs a warning.
+        attempt.sessionNodeProbe_ = nodeEnd != options.preferredRank_.size();
+        const auto ret = globalAllocator_->Alloc(attempt, blobs);
+        if (ret != MMC_ERROR) {
+            return ret;
+        }
+    }
+
+    return MMC_ERROR;
+}
+
 Result MmcMetaManager::Alloc(const std::string &key, const AllocOptions &allocOpt, uint64_t operateId,
                              uint64_t leaseTtlMs, MmcMemMetaDesc &objMeta)
 {
@@ -1580,9 +1623,12 @@ Result MmcMetaManager::Alloc(const std::string &key, const AllocOptions &allocOp
         MMC_LOG_ERROR("Fail to malloc tempMetaObj");
         return MMC_MALLOC_FAILED;
     }
+    if (!allocOpt.sessionId_.empty() && IsSsdMetadataSeparated()) {
+        tempMetaObj->SetSessionId(allocOpt.sessionId_);
+    }
     std::vector<MmcMemBlobPtr> blobs;
     MMC_LOG_DEBUG("Blob allocating key=" << key << ", " << allocOpt);
-    Result ret = globalAllocator_->Alloc(allocOpt, blobs);
+    Result ret = AllocWithNodeFallback(allocOpt, blobs);
     if (ret != MMC_OK) {
         globalAllocator_->Free(blobs);
         // 内存碎片场景：水位线正常，但申请大小超过当前系统中最大的单个连续空闲块，
@@ -1894,6 +1940,21 @@ Result MmcMetaManager::RemoveSsdBlob(const std::string &key, uint32_t rank)
     return MMC_OK;
 }
 
+std::string MmcMetaManager::GetObjectSessionId(const std::string &key, const MmcMemBlobDesc &source)
+{
+    MmcMemObjMetaPtr object;
+    if (metaContainer_->Get(key, object) != MMC_OK || object == nullptr) {
+        return {};
+    }
+    std::lock_guard<std::mutex> guard(object->Mutex());
+    for (const auto &blob : object->GetBlobs()) {
+        if (blob->GetDesc() == source) {
+            return object->SessionId();
+        }
+    }
+    return {};
+}
+
 Result MmcMetaManager::AcquireBackupReadLease(const std::string &key, const MmcMemBlobDesc &source,
                                               BackupReadLease &lease)
 {
@@ -2171,7 +2232,8 @@ Result MmcMetaManager::RemoveAll()
 }
 
 Result MmcMetaManager::Mount(const MmcLocation &loc, const MmcLocalMemlInitInfo &localMemInitInfo,
-                             std::vector<std::pair<std::string, MmcMemBlobDesc>> &blobList, bool enableMaxValueMode)
+                             std::vector<std::pair<std::string, MmcMemBlobDesc>> &blobList, bool enableMaxValueMode,
+                             const SessionRebuildHints &sessionIds)
 {
     Result ret = globalAllocator_->Mount(loc, localMemInitInfo, enableMaxValueMode);
     if (ret != MMC_OK) {
@@ -2193,7 +2255,7 @@ Result MmcMetaManager::Mount(const MmcLocation &loc, const MmcLocalMemlInitInfo 
     }
 
     if (!blobList.empty()) {
-        ret = RebuildMeta(blobList);
+        ret = RebuildMeta(blobList, sessionIds);
         if (ret != MMC_OK) {
             MMC_LOG_ERROR("rebuild meta failed, loc rank: " << loc.rank_ << " mediaType_: " << loc.mediaType_);
             return ret;
@@ -2206,7 +2268,8 @@ Result MmcMetaManager::Mount(const MmcLocation &loc, const MmcLocalMemlInitInfo 
 Result MmcMetaManager::Mount(const std::vector<MmcLocation> &locs,
                              const std::vector<MmcLocalMemlInitInfo> &localMemInitInfos,
                              std::vector<std::pair<std::string, MmcMemBlobDesc>> &blobList,
-                             const StorageOptions &storageOptions, bool enableMaxValueMode)
+                             const StorageOptions &storageOptions, bool enableMaxValueMode,
+                             const SessionRebuildHints &sessionIds)
 {
     if (locs.size() != localMemInitInfos.size()) {
         MMC_LOG_ERROR("Mount: loc size:" << locs.size() << " != localMemInitInfo size:" << localMemInitInfos.size());
@@ -2220,10 +2283,17 @@ Result MmcMetaManager::Mount(const std::vector<MmcLocation> &locs,
                                       }),
                        blobList.end());
     }
+    // A storage rank reports its mode before Mount publishes it. A memory-only rank can reconnect first.
+    const bool keepSessions =
+        storageOptions.storageEnabled
+            ? storageOptions.ssdMetadataSeparated
+            : !ssdMetadataSeparationResolved_.load(std::memory_order_acquire) || IsSsdMetadataSeparated();
+    const SessionRebuildHints emptySessions;
+    const auto &rebuildSessions = keepSessions ? sessionIds : emptySessions;
     Result ret = MMC_OK;
     uint32_t i = 0;
     for (; i < locs.size(); i++) {
-        ret = Mount(locs[i], localMemInitInfos[i], blobList, enableMaxValueMode);
+        ret = Mount(locs[i], localMemInitInfos[i], blobList, enableMaxValueMode, rebuildSessions);
         if (ret != MMC_OK) {
             MMC_LOG_ERROR("Mount failed ret:" << ret << " loc rank:" << locs[i].rank_
                                               << " mediaType_: " << locs[i].mediaType_);
@@ -2260,7 +2330,8 @@ MmcMemObjMetaPtr MmcMetaManager::NewMemObjMeta(const std::string &key)
     return objMeta;
 }
 
-Result MmcMetaManager::RebuildMeta(std::vector<std::pair<std::string, MmcMemBlobDesc>> &blobList)
+Result MmcMetaManager::RebuildMeta(std::vector<std::pair<std::string, MmcMemBlobDesc>> &blobList,
+                                   const SessionRebuildHints &sessionIds)
 {
     Result ret;
     for (auto &blob : blobList) {
@@ -2286,6 +2357,10 @@ Result MmcMetaManager::RebuildMeta(std::vector<std::pair<std::string, MmcMemBlob
 
         MmcMemObjMetaPtr newMeta = NewMemObjMeta(key);
         if (newMeta != nullptr) {
+            const auto session = sessionIds.find(key);
+            if (session != sessionIds.end()) {
+                newMeta->SetSessionId(session->second);
+            }
             ret = newMeta->AddBlob(blobPtr, false); // attachToIndex=false：发布后再补挂，见 AttachLinkedBlobs
             if (ret != MMC_OK) {
                 globalAllocator_->Free(blobPtr);
@@ -2566,11 +2641,13 @@ Result MmcMetaManager::GetRandomStorageRank(uint32_t preferredRank, uint32_t &st
     return MMC_OK;
 }
 
-Result MmcMetaManager::BatchStorageStatRpc(const std::vector<std::string> &keys, std::vector<Result> &results,
-                                           std::vector<uint64_t> &sizes, uint32_t requestRank, uint32_t *storageRank)
+Result MmcMetaManager::BatchStorageStatRpc(const BatchStorageStatRequest &request, std::vector<Result> &results,
+                                           std::vector<StorageObjectInfo> &infos, uint32_t requestRank,
+                                           uint32_t *storageRank)
 {
+    const auto &keys = request.keys_;
     results.assign(keys.size(), MMC_UNMATCHED_KEY);
-    sizes.assign(keys.size(), 0);
+    infos.assign(keys.size(), {});
     if (keys.empty()) {
         return MMC_OK;
     }
@@ -2589,34 +2666,87 @@ Result MmcMetaManager::BatchStorageStatRpc(const std::vector<std::string> &keys,
         *storageRank = statRank;
     }
 
-    BatchStorageStatRequest request(keys);
     BatchStorageStatResponse response;
     TP_TRACE_BEGIN(TP_MMC_META_BATCH_STORAGE_STAT);
-    ret = metaNetServer_->SyncCall(statRank, request, response, BATCH_STORAGE_STAT_RPC_TIMEOUT_SECOND);
-    TP_TRACE_END(TP_MMC_META_BATCH_STORAGE_STAT, ret);
-    if (ret != MMC_OK) {
-        MMC_LOG_WARN("Batch storage stat RPC failed, rank=" << statRank << ", key count=" << keys.size()
-                                                            << ", ret=" << ret);
-        return ret;
+    const auto result = metaNetServer_->SyncCall(statRank, request, response, BATCH_STORAGE_STAT_RPC_TIMEOUT_SECOND);
+    TP_TRACE_END(TP_MMC_META_BATCH_STORAGE_STAT, result);
+    if (result != MMC_OK) {
+        return result;
     }
-    if (response.results_.size() != keys.size() || response.sizes_.size() != keys.size()) {
-        MMC_LOG_WARN("Batch storage stat response size mismatch, rank=" << statRank << ", expected=" << keys.size()
-                                                                        << ", results=" << response.results_.size()
-                                                                        << ", sizes=" << response.sizes_.size());
+    if (response.msgId != LM_BATCH_STORAGE_STAT_RESP || response.results_.size() != keys.size() ||
+        response.sizes_.size() != keys.size() || response.sessionIds_.size() != keys.size()) {
+        MMC_LOG_ERROR("Storage object response shape mismatch, count:" << keys.size() << ".");
         return MMC_ERROR;
     }
-
     results = std::move(response.results_);
-    sizes = std::move(response.sizes_);
+    for (size_t index = 0; index < keys.size(); ++index) {
+        if (results[index] == MMC_OK) {
+            infos[index] = {response.sizes_[index], std::move(response.sessionIds_[index])};
+        }
+    }
     return MMC_OK;
+}
+
+std::vector<AllocOptions> MmcMetaManager::PrepareStorageAllocations(const std::vector<StorageObjectInfo> &infos)
+{
+    std::vector<AllocOptions> options;
+    options.reserve(infos.size());
+    std::vector<AllocOptions> sessionOptions;
+    std::vector<size_t> sessionIndexes;
+    for (size_t index = 0; index < infos.size(); ++index) {
+        options.emplace_back(infos[index].size, kSingleBlobCount, MEDIA_DRAM, std::vector<uint32_t>{}, 0);
+        if (!infos[index].sessionId.empty()) {
+            sessionIndexes.push_back(index);
+            sessionOptions.push_back(options.back());
+            sessionOptions.back().sessionId_ = infos[index].sessionId;
+        }
+    }
+    if (sessionOptions.empty()) {
+        return options;
+    }
+    if (prepareStorageAllocations_) {
+        prepareStorageAllocations_(sessionOptions);
+    } else {
+        for (auto &option : sessionOptions) {
+            option.preparationResult_ = MMC_NOT_INITIALIZED;
+        }
+    }
+    for (size_t index = 0; index < sessionIndexes.size(); ++index) {
+        options[sessionIndexes[index]] = std::move(sessionOptions[index]);
+    }
+    return options;
+}
+
+std::vector<MmcLocation> MmcMetaManager::GetSessionAllocationLocations(uint16_t media)
+{
+    auto locations = GetAllocationLocations(media);
+    if (!IsSsdMetadataSeparated()) {
+        return locations;
+    }
+    std::lock_guard<std::mutex> guard(ssdMutex_);
+    if (storageRanks_.empty()) {
+        return locations;
+    }
+    locations.erase(std::remove_if(locations.begin(), locations.end(),
+                                   [this](const MmcLocation &location) {
+                                       return storageRanks_.find(location.rank_) == storageRanks_.end();
+                                   }),
+                    locations.end());
+    return locations;
 }
 
 Result MmcMetaManager::BatchLookupStorage(const std::vector<std::string> &keys, std::vector<Result> &results,
                                           std::vector<uint64_t> &sizes, uint32_t requestRank)
 {
-    Result ret = BatchStorageStatRpc(keys, results, sizes, requestRank);
-    if (ret != MMC_OK) {
-        return ret;
+    std::vector<StorageObjectInfo> infos;
+    const BatchStorageStatRequest request(keys, extConfig_.prefetchEnabled);
+    const auto result = BatchStorageStatRpc(request, results, infos, requestRank);
+    sizes.assign(keys.size(), 0);
+    if (result != MMC_OK) {
+        return result;
+    }
+    for (size_t index = 0; index < infos.size(); ++index) {
+        sizes[index] = infos[index].size;
     }
     if (!extConfig_.prefetchEnabled) {
         return MMC_OK;
@@ -2624,15 +2754,18 @@ Result MmcMetaManager::BatchLookupStorage(const std::vector<std::string> &keys, 
 
     std::vector<std::string> prefetchKeys;
     std::vector<uint64_t> prefetchSizes;
-    prefetchKeys.reserve(keys.size());
-    prefetchSizes.reserve(keys.size());
+    std::vector<StorageObjectInfo> prefetchInfos;
     for (size_t index = 0; index < keys.size(); ++index) {
         if (results[index] == MMC_OK) {
             prefetchKeys.push_back(keys[index]);
-            prefetchSizes.push_back(sizes[index]);
+            prefetchSizes.push_back(infos[index].size);
+            prefetchInfos.push_back(std::move(infos[index]));
         }
     }
-    AsyncPrefetchKeys(prefetchKeys, prefetchSizes);
+    const auto prefetchResult = AsyncPrefetchKeys(prefetchKeys, prefetchSizes, prefetchInfos);
+    if (prefetchResult != MMC_OK) {
+        MMC_LOG_WARN("Storage lookup prefetch submission failed, ret:" << prefetchResult << ".");
+    }
     return MMC_OK;
 }
 
@@ -2704,7 +2837,8 @@ Result MmcMetaManager::PrefetchKeys(const std::vector<std::string> &keys, MediaT
     return MMC_OK;
 }
 
-Result MmcMetaManager::AsyncPrefetchKeys(const std::vector<std::string> &keys, const std::vector<uint64_t> &sizes)
+Result MmcMetaManager::AsyncPrefetchKeys(const std::vector<std::string> &keys, const std::vector<uint64_t> &sizes,
+                                         const std::vector<StorageObjectInfo> &storageInfos)
 {
     if (keys.empty()) {
         MMC_LOG_INFO("AsyncPrefetchKeys: keys is empty, silently passing the function");
@@ -2718,12 +2852,17 @@ Result MmcMetaManager::AsyncPrefetchKeys(const std::vector<std::string> &keys, c
         MMC_LOG_WARN("Storage prefetch input size mismatch, keys=" << keys.size() << ", sizes=" << sizes.size());
         return MMC_INVALID_PARAM;
     }
-    auto future = threadPool_->Enqueue([this, keys, sizes]() {
+    if (!storageInfos.empty() && storageInfos.size() != keys.size()) {
+        MMC_LOG_ERROR("Storage prefetch metadata count mismatch, count:" << storageInfos.size() << ".");
+        return MMC_INVALID_PARAM;
+    }
+    auto future = threadPool_->Enqueue([this, keys, sizes, storageInfos]() {
         auto ownedKeys = std::make_shared<std::vector<std::string>>(keys);
         auto ownedMetas = std::make_shared<std::vector<MmcMemMetaDesc>>(keys.size());
         CheckAndEvict(MEDIA_DRAM, 0);
         auto context =
             std::make_shared<GetByRankContext>(*ownedKeys, GenerateOperateId(UINT32_MAX), *ownedMetas, sizes);
+        context->storageInfos = storageInfos;
         ClassifyAndGroupMetaKeys(*context);
         Result ret = MMC_OK;
         if (IsSsdMetadataSeparated()) {
@@ -2967,6 +3106,12 @@ Result MmcMetaManager::CopyBlob(const std::string &key, const MmcMemObjMetaPtr &
         return MMC_ERROR;
     }
 
+    if (!objMeta->SessionId().empty()) {
+        const auto backupResult = blob->Backup(key);
+        if (backupResult != MMC_OK) {
+            MMC_LOG_WARN("Backup Session memory copy failed, ret:" << backupResult << ".");
+        }
+    }
     // 事件由调用方在释放 objMeta 锁之后发布（publisher 队列满时 Enqueue 会阻塞）
     MMC_LOG_DEBUG("copy ok, key=" << key << ", dstRank=" << blobDesc.rank_ << ", size=" << blobDesc.size_);
     return MMC_OK;

@@ -10,6 +10,8 @@
  * See the Mulan PSL v2 for more details.
 */
 
+#include <algorithm>
+
 #include "mmc_meta_backup_mgr_default.h"
 
 #include "mmc_meta_backup_mgr_factory.h"
@@ -126,18 +128,27 @@ void MMCMetaBackUpMgrDefault::SendBackupForRank(uint32_t rank, std::vector<MetaB
     MetaReplicateRequest request;
     std::vector<BackupReadLease> leases;
     leases.reserve(entries.size());
+    request.sessionIds_.reserve(entries.size());
     request.ops_.reserve(entries.size());
     request.keys_.reserve(entries.size());
     request.blobs_.reserve(entries.size());
     for (auto &e : entries) {
+        std::string sessionId;
         if (e.op_ == META_BACKUP_ADD && e.desc_.mediaType_ == MEDIA_DRAM) {
             BackupReadLease lease;
             if (!acquireReadLease_ || !releaseReadLease_ || acquireReadLease_(e.key_, e.desc_, lease) != MMC_OK) {
                 MMC_LOG_DEBUG("Skip backup without a DRAM read lease, key=" << e.key_ << ", blob=" << e.desc_);
                 continue;
             }
+            sessionId = lease.object->SessionId();
             leases.push_back(std::move(lease));
         }
+        const bool metadataOnlyAdd =
+            e.op_ == META_BACKUP_ADD_REWARM || (e.op_ == META_BACKUP_ADD && e.desc_.mediaType_ != MEDIA_DRAM);
+        if (metadataOnlyAdd && getSessionId_) {
+            sessionId = getSessionId_(e.key_, e.desc_);
+        }
+        request.sessionIds_.push_back(std::move(sessionId));
         request.ops_.push_back(e.op_);
         request.keys_.push_back(std::move(e.key_));
         request.blobs_.push_back(e.desc_);

@@ -4,6 +4,7 @@ file(GLOB_RECURSE common_src
         ${CMAKE_CURRENT_SOURCE_DIR}/test_ip_validator.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/test_mmc_periodic_task.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/mmc_locality_distribution_test.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/session_affinity_test.cpp
 )
 ADD_UNIT_TEST(test_common
         FILES ${common_src} ${TEST_SRC_PATHS}/ut_main.cpp

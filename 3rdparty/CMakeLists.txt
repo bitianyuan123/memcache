@@ -1,4 +1,17 @@
 ####################################################################
+# xxHash v0.8.4 (BSD-2-Clause), pinned by the submodule commit.
+# Upstream-supported header-only integration; no runtime library needed.
+####################################################################
+set(MMC_XXHASH_SOURCE_DIR ${PROJECT_3RDPARTY_SRC_DIR}/xxHash)
+if (NOT EXISTS "${MMC_XXHASH_SOURCE_DIR}/xxhash.h")
+    message(FATAL_ERROR
+        "xxHash submodule not found at ${MMC_XXHASH_SOURCE_DIR}.\n"
+        "Run: git submodule update --init 3rdparty/xxHash")
+endif ()
+add_library(mmc_xxhash INTERFACE)
+target_include_directories(mmc_xxhash SYSTEM INTERFACE ${MMC_XXHASH_SOURCE_DIR})
+
+####################################################################
 # Spdlog
 ####################################################################
 add_subdirectory(log)

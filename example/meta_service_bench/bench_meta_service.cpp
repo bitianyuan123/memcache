@@ -591,16 +591,15 @@ Result RegisterMockBm(MetaNetClient &client, uint32_t rank, uint64_t gva, uint64
 void RegisterMockBackupHandler(MetaNetClient &client)
 {
     client.RegisterRetryHandler({},
-                                [](const std::vector<uint32_t> &ops, const std::vector<std::string> &keys,
-                                   const std::vector<MmcMemBlobDesc> &blobs,
-                                   std::vector<Result> &keyResults) -> int32_t {
-                                    if (ops.size() != keys.size() || keys.size() != blobs.size()) {
-                                        keyResults.assign(keys.size(), MMC_ERROR);
+                                [](const MetaReplicateRequest &request, std::vector<Result> &keyResults) -> int32_t {
+                                    if (request.ops_.size() != request.keys_.size() ||
+                                        request.keys_.size() != request.blobs_.size()) {
+                                        keyResults.assign(request.keys_.size(), MMC_ERROR);
                                         return MMC_INVALID_PARAM;
                                     }
                                     // The benchmark has no local storage service. Acknowledge each metadata backup
                                     // so MetaService can exercise async-flush RPC without requiring a real BM.
-                                    keyResults.assign(keys.size(), MMC_OK);
+                                    keyResults.assign(request.keys_.size(), MMC_OK);
                                     return MMC_OK;
                                 },
                                 {});

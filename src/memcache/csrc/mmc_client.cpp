@@ -9,6 +9,9 @@
  * MERCHANTABILITY OR FIT FOR A PARTICULAR PURPOSE.
  * See the Mulan PSL v2 for more details.
 */
+#include <algorithm>
+#include <cstring>
+
 #include "mmc_client.h"
 #include "mmc_common_includes.h"
 #include "mmc_client_default.h"
@@ -18,6 +21,22 @@ using namespace ock::mmc;
 namespace {
 constexpr int BUF_TYPE_BASE = 2;
 constexpr int MAX_KEY_LEN = 256;
+constexpr size_t SINGLE_KEY_COUNT = 1;
+
+bool ValidatePutSessionIds(const mmc_put_options &options, size_t keyCount)
+{
+    if (options.sessionIdCount == 0) {
+        return options.sessionIds == nullptr;
+    }
+    if (options.sessionIds == nullptr || options.sessionIdCount != keyCount) {
+        MMC_LOG_ERROR("Invalid Session ID array or count, sessionCount:" << options.sessionIdCount
+                                                                         << ", keyCount:" << keyCount << ".");
+        return false;
+    }
+    return std::all_of(options.sessionIds, options.sessionIds + options.sessionIdCount, [](const char *sessionId) {
+        return sessionId == nullptr || strnlen(sessionId, MAX_SESSION_ID_BYTES + 1) <= MAX_SESSION_ID_BYTES;
+    });
+}
 
 Result ValidateBatchKey(const char *key, size_t index)
 {
@@ -75,6 +94,7 @@ int32_t mmcc_unregister_buffer(uint64_t addr, uint64_t size)
 
 MMC_API int32_t mmcc_put(const char *key, mmc_buffer *buf, mmc_put_options options, uint32_t flags)
 {
+    MMC_VALIDATE_RETURN(ValidatePutSessionIds(options, SINGLE_KEY_COUNT), "Invalid Session IDs.", MMC_INVALID_PARAM);
     MMC_VALIDATE_RETURN(key != nullptr, "invalid param, key is null", MMC_INVALID_PARAM);
     MMC_VALIDATE_RETURN(strlen(key) != 0, "invalid param, key's len equals 0", MMC_INVALID_PARAM);
     MMC_VALIDATE_RETURN(strlen(key) <= MAX_KEY_LEN, "invalid param, key's len more than 256", MMC_INVALID_PARAM);
@@ -225,6 +245,7 @@ MMC_API int32_t mmcc_batch_remove_lease(const char **keys, uint32_t keys_count)
 MMC_API int32_t mmcc_batch_malloc(const char **keys, uint32_t keys_count, const size_t *sizes, mmc_put_options options,
                                   uint64_t lease_ttl_ms, uint64_t *gvas)
 {
+    MMC_VALIDATE_RETURN(ValidatePutSessionIds(options, keys_count), "Invalid Session IDs.", MMC_INVALID_PARAM);
     MMC_VALIDATE_RETURN(MmcClientDefault::GetInstance() != nullptr, "client is not initialize", MMC_CLIENT_NOT_INIT);
     MMC_VALIDATE_RETURN(keys != nullptr, "invalid param, keys is null", MMC_INVALID_PARAM);
     MMC_VALIDATE_RETURN(keys_count != 0, "invalid param, keys_count: " << keys_count, MMC_INVALID_PARAM);
@@ -532,9 +553,11 @@ MMC_API int32_t mmcc_batch_get(const char **keys, uint32_t keys_count, mmc_buffe
     return MMC_OK;
 }
 
-MMC_API int32_t mmcc_batch_put(const char **keys, uint32_t keys_count, const mmc_buffer *bufs, mmc_put_options &options,
-                               uint32_t flags, int *results)
+MMC_API int32_t mmcc_batch_put(const char **keys, uint32_t keys_count, const mmc_buffer *bufs,
+                               const mmc_put_options *options, uint32_t flags, int *results)
 {
+    MMC_VALIDATE_RETURN(options != nullptr, "Invalid batch put options, options is null.", MMC_INVALID_PARAM);
+    MMC_VALIDATE_RETURN(ValidatePutSessionIds(*options, keys_count), "Invalid Session IDs.", MMC_INVALID_PARAM);
     MMC_VALIDATE_RETURN(keys != nullptr, "invalid param, keys is null", MMC_INVALID_PARAM);
     MMC_VALIDATE_RETURN(keys_count != 0, "invalid param, keys_count: " << keys_count, MMC_INVALID_PARAM);
     MMC_VALIDATE_RETURN(bufs != nullptr, "invalid param, bufs is null", MMC_INVALID_PARAM);
@@ -566,7 +589,7 @@ MMC_API int32_t mmcc_batch_put(const char **keys, uint32_t keys_count, const mmc
         bufs_vector.emplace_back(bufs[i]);
     }
 
-    MMC_RETURN_ERROR(MmcClientDefault::GetInstance()->BatchPut(keys_vector, bufs_vector, options, flags, batchResult),
+    MMC_RETURN_ERROR(MmcClientDefault::GetInstance()->BatchPut(keys_vector, bufs_vector, *options, flags, batchResult),
                      MmcClientDefault::GetInstance()->Name() << " batch_put failed!");
 
     for (uint32_t i = 0; i < keys_vector.size(); ++i) {

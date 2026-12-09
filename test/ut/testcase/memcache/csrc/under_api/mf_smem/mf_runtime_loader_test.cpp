@@ -158,19 +158,28 @@ protected:
     void *handle_{nullptr};
 };
 
+Result LoadWithMissingSymbol(Result (*load)(), void *handle, const char *symbol)
+{
+    constexpr unsigned int EXPECTED_CLOSE_COUNT = 1;
+    gMissingSymbol = symbol;
+    gTrackedHandle = handle;
+    gCloseCount = 0;
+    const auto result = load();
+    EXPECT_EQ(gCloseCount, EXPECTED_CLOSE_COUNT) << symbol;
+    gMissingSymbol = nullptr;
+    gTrackedHandle = nullptr;
+    gPendingError = false;
+    return result;
+}
+
 TEST_P(MfRuntimeLoaderTest, MissingRequiredSymbolClosesHandleOnceAndAllowsReload)
 {
-    gMissingSymbol = GetParam();
+    const char *symbol = GetParam();
     constexpr size_t kAccPrefixLength = sizeof("smem_acc_") - 1;
-    const bool isAcc = std::strncmp(gMissingSymbol, "smem_acc_", kAccPrefixLength) == 0;
+    const bool isAcc = std::strncmp(symbol, "smem_acc_", kAccPrefixLength) == 0;
     const auto load = isAcc ? MFAccApi::LoadLibrary : MFSmemApi::LoadLibrary;
-    constexpr unsigned int kSingleClose = 1;
-    gTrackedHandle = handle_;
-    gCloseCount = 0;
-    EXPECT_NE(load(), MMC_OK) << gMissingSymbol;
-    EXPECT_EQ(gCloseCount, kSingleClose) << gMissingSymbol;
-    gMissingSymbol = nullptr;
-    EXPECT_EQ(load(), MMC_OK) << gMissingSymbol;
+    EXPECT_NE(LoadWithMissingSymbol(load, handle_, symbol), MMC_OK) << symbol;
+    EXPECT_EQ(load(), MMC_OK) << symbol;
 }
 
 INSTANTIATE_TEST_SUITE_P(RequiredSymbols, MfRuntimeLoaderTest, testing::ValuesIn(kRequiredSymbols));

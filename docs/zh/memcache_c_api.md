@@ -235,7 +235,7 @@ int32_t mmcc_put(const char *key, mmc_buffer *buf, mmc_put_options options, uint
 
 - `key`：数据的键，长度 <= 256 字节。
 - `buf`：要放入的数据缓冲区。
-- `options`：放置操作的选项。
+- `options`：放置操作选项。`sessionIdCount` 为 `0` 或 `1`。
 - `flags`：可选标志，保留字段。
 
 **返回值**
@@ -414,14 +414,14 @@ int32_t mmcc_batch_malloc(const char **keys, uint32_t keys_count, const size_t *
 
 **功能**
 
-批量为多个 key 申请 GVA blob，并返回每个 key 对应的 GVA 起始地址。
+批量为多个 key 申请 GVA blob。该接口仅支持单副本，调用时须将 `options.replicaNum` 设为 `1`。每个 key 只登记并返回第一个内存副本的 GVA 起始地址。
 
 **参数**
 
 - `keys`：数据键数组，每个键长度 <= 256 字节。
 - `keys_count`：键的数量。
 - `sizes`：每个 key 对应的 GVA blob 大小。
-- `options`：申请 GVA blob 的选项。
+- `options`：申请 GVA blob 的选项。`sessionIdCount` 为 `0` 或 `keys_count`。
 - `lease_ttl_ms`：要增加的租约时间，单位为毫秒；为 `0` 时使用 MetaService 配置的默认租期。
 - `gvas`：输出的 GVA 起始地址数组；申请失败时为 `0`，可读 SSD 命中且没有可用内存 GVA 时为 `UINT64_MAX`。
   `0` 和 `UINT64_MAX` 都不能用于拷贝或写完成通知；仅对有效 GVA 执行后续写入。
@@ -597,7 +597,7 @@ int32_t mmcc_evict_keys(const char **keys, uint32_t keys_count, uint16_t src_med
 
 ```c
 int32_t mmcc_batch_put(const char **keys, uint32_t keys_count, const mmc_buffer *bufs,
-                       mmc_put_options options, uint32_t flags, int *results);
+                       const mmc_put_options *options, uint32_t flags, int *results);
 ```
 
 **功能**
@@ -609,7 +609,7 @@ int32_t mmcc_batch_put(const char **keys, uint32_t keys_count, const mmc_buffer 
 - `keys`：数据对象的键数组，每个键长度 <= 256 字节。
 - `keys_count`：数组中键的数量。
 - `bufs`：要放入的数据缓冲区数组。
-- `options`：批量放置操作的选项。
+- `options`：批量放置操作选项指针，不能为 `NULL`。`sessionIdCount` 为 `0` 或 `keys_count`。
 - `flags`：可选标志，保留字段。
 - `results`：每个放置操作的结果。
 
@@ -798,12 +798,27 @@ int32_t mmc_set_log_level(int level);
 
 ### mmc_put_options
 
-放置操作选项，包含介质类型和亲和策略。
+写入及分配选项，供 `mmcc_put`、`mmcc_batch_put`、`mmcc_batch_malloc` 共用：
 
-- `mediaType`：介质类型。
+```c
+typedef struct {
+    uint16_t mediaType;
+    affinity_policy policy;
+    uint16_t replicaNum;
+    int32_t preferredLocalServiceIDs[MAX_BLOB_COPIES];
+    const char *const *sessionIds;
+    size_t sessionIdCount;
+} mmc_put_options;
+```
+
+- `mediaType`：介质类型，实际分配行为以各接口说明为准。
 - `policy`：亲和策略。
-- `replicaNum`：副本数，最大支持8副本。
-- `preferredLocalServiceIDs`：优先本地服务ID。
+- `replicaNum`：副本数，最大支持 8 副本；layerwise 分配使用 1 副本。
+- `preferredLocalServiceIDs`：优先本地服务 ID；不指定时将所有项设为 `-1`。
+- `sessionIds`：可选的逐 key C 字符串数组。每个字符串以 `\0` 结尾，长度最多 128 字节。数组中的 `NULL` 或空串表示对应 key 使用原分配策略。数组及字符串需在调用返回前保持有效。
+- `sessionIdCount`：数组项数。整批不提供 Session 时，将 `sessionIds` 设为 `NULL`，`sessionIdCount` 设为 `0`。数组、数量或长度校验失败时返回 `MMC_INVALID_PARAM`。
+
+非空 Session 的分配优先于 `preferredLocalServiceIDs`；空 Session 使用原分配策略。相同 Session 的数据尽可能存储在同一节点，空间不足时可分配到其它节点。
 
 ### mmc_data_info
 

@@ -39,7 +39,7 @@ public:
 
     Result InitUbsIo(int32_t deviceId = -1, const std::string &confPath = "");
     void DestroyUbsIo();
-    Result Put(const std::string &key, void *buf, size_t length);
+    Result Put(const std::string &key, void *buf, size_t length, const std::string &sessionId = "");
     Result Get(const std::string &key, void *buf, size_t length);
     bool Exist(const std::string &key);
     Result Delete(const std::string &key);
@@ -55,7 +55,11 @@ public:
     Result BatchDelete(const std::vector<std::string> &keys, std::vector<int32_t> &results);
     Result BatchGetLength(const std::vector<std::string> &keys, std::vector<size_t> &lengths,
                           std::vector<int32_t> &results);
-    Result BatchStat(const std::vector<std::string> &keys, std::vector<uint64_t> &sizes, std::vector<Result> &results);
+    Result BatchPutWithSession(const std::vector<std::string> &keys, const std::vector<void *> &buffers,
+                               const std::vector<size_t> &sizes, const std::vector<std::string> &sessionIds,
+                               std::vector<int> &results);
+    Result BatchStat(const std::vector<std::string> &keys, std::vector<StorageObjectInfo> &infos,
+                     std::vector<Result> &results, bool withSession = true);
     Result BatchGetFree(void **bufs, int keysCount);
 
     void SetMetaEventCallback(UbsIoMetaCallback callback)

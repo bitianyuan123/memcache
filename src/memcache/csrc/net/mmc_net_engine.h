@@ -17,6 +17,7 @@
 
 #include "mmc_common_includes.h"
 #include "mmc_net_common.h"
+#include "mmc_msg_base.h"
 #include "mmc_msg_packer.h"
 
 namespace ock {
@@ -364,7 +365,7 @@ public:
     virtual Result Send(uint32_t peerId, const char *reqData, uint32_t reqDataLen, int32_t timeoutInSecond) = 0;
 
 protected:
-    constexpr static int16_t gHandlerMax = UN32;
+    constexpr static int16_t gHandlerMax = static_cast<int16_t>(ML_OPCODE_REQ_COUNT);
     constexpr static int16_t gHandlerMin = 0;
 
 protected:

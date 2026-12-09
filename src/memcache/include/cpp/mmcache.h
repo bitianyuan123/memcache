@@ -108,6 +108,8 @@ class ReplicateConfig {
 public:
     uint16_t replicaNum{1u}; // Less than or equal to 8
     std::vector<int32_t> preferredLocalServiceIDs;
+    // Optional per-key Session IDs, at most 128 bytes each; empty vector/entries use legacy placement.
+    std::vector<std::string> sessionIds;
 };
 
 class ObjectStore {
@@ -374,10 +376,12 @@ public:
      * @param sizes Vector of blob sizes, must have the same length as keys
      * @param media Media type of allocated blobs, such as MEDIA_HBM or MEDIA_DRAM
      * @param leaseTtlMs Lease time to add, in milliseconds. If 0, use meta service configured lease TTL
+     * @param replicateConfig Replica/session configuration; BatchMalloc supports a single replica
      * @return GVA start addresses; 0 for allocation failures, UINT64_MAX for readable SSD-only hits
      */
     virtual std::vector<uintptr_t> BatchMalloc(const std::vector<std::string> &keys, const std::vector<size_t> &sizes,
-                                               uint16_t media, uint64_t leaseTtlMs = 0) = 0;
+                                               uint16_t media, uint64_t leaseTtlMs = 0,
+                                               const ReplicateConfig &replicateConfig = {}) = 0;
 
     /**
      * @brief Copy data between GVA addresses and local buffers

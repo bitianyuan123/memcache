@@ -34,7 +34,7 @@ constexpr size_t kSingleItem = 1;
 constexpr size_t kSecondBatch = 2;
 constexpr size_t kThreeRequests = 3;
 
-using BlobMap = std::map<std::string, std::vector<MmcMemBlobDesc>>;
+using BlobMap = std::map<std::string, std::vector<LocalBlobBackup>>;
 using BlobList = std::vector<std::pair<std::string, MmcMemBlobDesc>>;
 
 template<typename Tag, typename Tag::Type member>
@@ -220,7 +220,7 @@ protected:
     {
         for (size_t index = 0; index < count; ++index) {
             const auto key = "key-" + std::to_string(index);
-            Backups()[key] = {ssd_};
+            Backups()[key] = {ssdBackup_};
             if (exists) {
                 backend_.existingKeys.insert(key);
             }
@@ -267,15 +267,18 @@ protected:
     const MmcMemBlobDesc ssd_{kLocalRank, 0, kBlobSize, MEDIA_SSD};
     const MmcMemBlobDesc dram_{kLocalRank, kDramGva, kBlobSize, MEDIA_DRAM};
     const MmcMemBlobDesc hbm_{kLocalRank, kHbmGva, kBlobSize, MEDIA_HBM};
+    const LocalBlobBackup ssdBackup_{ssd_, ""};
+    const LocalBlobBackup dramBackup_{dram_, ""};
+    const LocalBlobBackup hbmBackup_{hbm_, ""};
 };
 
 TEST_F(MmcLocalRebuildTest, BatchResultsRemoveStaleAndSupplementSsd)
 {
-    Backups() = {{"dram-only", {dram_}},
-                 {"hbm-only", {hbm_}},
-                 {"live", {ssd_}},
-                 {"mixed", {dram_, ssd_, hbm_}},
-                 {"stale", {ssd_}}};
+    Backups() = {{"dram-only", {dramBackup_}},
+                 {"hbm-only", {hbmBackup_}},
+                 {"live", {ssdBackup_}},
+                 {"mixed", {dramBackup_, ssdBackup_, hbmBackup_}},
+                 {"stale", {ssdBackup_}}};
     backend_.existingKeys = {"dram-only", "hbm-only", "live"};
     const auto keys = BackupKeys();
 
@@ -284,9 +287,9 @@ TEST_F(MmcLocalRebuildTest, BatchResultsRemoveStaleAndSupplementSsd)
     ASSERT_EQ(backend_.queryBatches.size(), kSingleItem);
     EXPECT_EQ(backend_.queryBatches.front(), keys);
     EXPECT_EQ(Backups().count("stale"), 0U);
-    EXPECT_EQ(Backups().at("mixed"), (std::vector<MmcMemBlobDesc>{dram_, hbm_}));
-    EXPECT_EQ(Backups().at("dram-only"), (std::vector<MmcMemBlobDesc>{dram_, ssd_}));
-    EXPECT_EQ(Backups().at("hbm-only"), (std::vector<MmcMemBlobDesc>{hbm_, ssd_}));
+    EXPECT_EQ(Backups().at("mixed"), (std::vector<LocalBlobBackup>{dramBackup_, hbmBackup_}));
+    EXPECT_EQ(Backups().at("dram-only"), (std::vector<LocalBlobBackup>{dramBackup_, ssdBackup_}));
+    EXPECT_EQ(Backups().at("hbm-only"), (std::vector<LocalBlobBackup>{hbmBackup_, ssdBackup_}));
     const BlobList expected{{"dram-only", dram_}, {"dram-only", ssd_}, {"hbm-only", hbm_}, {"hbm-only", ssd_},
                             {"live", ssd_},       {"mixed", dram_},    {"mixed", hbm_}};
     EXPECT_EQ(ReportedBlobs(), expected);
@@ -296,7 +299,7 @@ TEST_F(MmcLocalRebuildTest, BatchResultsRemoveStaleAndSupplementSsd)
 TEST_F(MmcLocalRebuildTest, QueriesEachKeyOnceAcrossFullAndTailBatches)
 {
     AddSsdKeys(kQueryBatchSize + kSingleItem, true);
-    Backups().begin()->second = {dram_, ssd_, hbm_};
+    Backups().begin()->second = {dramBackup_, ssdBackup_, hbmBackup_};
     const auto keys = BackupKeys();
     const auto before = Backups();
 
@@ -329,16 +332,18 @@ TEST_F(MmcLocalRebuildTest, QueryFailureDropsSsdBatchAndContinues)
     AddSsdKeys(kQueryBatchSize + kSingleItem, true);
     auto it = Backups().begin();
     const auto mixedKey = it->first;
-    it->second = {dram_, ssd_, hbm_};
+    it->second = {dramBackup_, ssdBackup_, hbmBackup_};
     ++it;
     const auto dramOnlyKey = it->first;
-    it->second = {dram_};
+    it->second = {dramBackup_};
     const auto tailKey = Backups().rbegin()->first;
     backend_.failBatch = kSingleItem;
 
     ASSERT_EQ(local_.ReconnectBm(), MMC_OK);
 
-    EXPECT_EQ(Backups(), (BlobMap{{mixedKey, {dram_, hbm_}}, {dramOnlyKey, {dram_}}, {tailKey, {ssd_}}}));
+    const BlobMap expected{
+        {mixedKey, {dramBackup_, hbmBackup_}}, {dramOnlyKey, {dramBackup_}}, {tailKey, {ssdBackup_}}};
+    EXPECT_EQ(Backups(), expected);
     EXPECT_EQ(ReportedBlobs(), (BlobList{{mixedKey, dram_}, {mixedKey, hbm_}, {dramOnlyKey, dram_}, {tailKey, ssd_}}));
     ASSERT_EQ(backend_.queryBatches.size(), kSecondBatch);
     EXPECT_EQ(backend_.queryBatches.front().size(), kQueryBatchSize);
@@ -364,7 +369,7 @@ TEST_F(MmcLocalRebuildTest, LaterQueryFailurePreservesSuccessfulBatchesAndComple
 
 TEST_F(MmcLocalRebuildTest, MissingBatchApiDropsSsdBackupsAndCompletes)
 {
-    Backups() = {{"live", {ssd_}}};
+    Backups() = {{"live", {ssdBackup_}}};
     *GetMember(BatchExistSymbol{}) = nullptr;
 
     ASSERT_EQ(local_.ReconnectBm(), MMC_OK);
@@ -379,13 +384,15 @@ TEST_F(MmcLocalRebuildTest, MissingBatchApiDropsSsdBackupsAndCompletes)
 TEST_F(MmcLocalRebuildTest, NoBackendPreservesExistingDescriptors)
 {
     local_.*GetMember(UbsIoProxyMember{}) = nullptr;
-    Backups() = {{"mixed", {dram_, ssd_, hbm_}}};
+    Backups() = {{"mixed", {{dram_, "session-a"}, ssdBackup_, {hbm_, "session-a"}}}};
     const auto before = Backups();
 
     ASSERT_EQ(local_.ReconnectBm(), MMC_OK);
 
     EXPECT_EQ(Backups(), before);
     EXPECT_EQ(ReportedBlobs(), (BlobList{{"mixed", dram_}, {"mixed", ssd_}, {"mixed", hbm_}}));
+    ASSERT_FALSE(engine_->requests.empty());
+    EXPECT_EQ(engine_->requests.front().sessionIds_, (std::vector<std::string>{"session-a", "", "session-a"}));
     EXPECT_TRUE(backend_.queryBatches.empty());
     ExpectCompleted();
 }
@@ -416,7 +423,7 @@ TEST_F(MmcLocalRebuildTest, RegistrationBatchesRemainIndependentOfQueryBatches)
 
 TEST_F(MmcLocalRebuildTest, RpcFailureDoesNotSendCompletion)
 {
-    Backups() = {{"live", {ssd_}}};
+    Backups() = {{"live", {ssdBackup_}}};
     backend_.existingKeys.insert("live");
     for (bool transportFailure : {true, false}) {
         engine_->requests.clear();

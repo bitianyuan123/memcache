@@ -16,7 +16,7 @@
 |-----------|-------|------|
 | `MMC_META_CONFIG_PATH` | 无（必填） | MetaService 配置文件路径，指向 `mmc.conf`（推荐，融合/分离部署共用）；使用自行拆分的独立配置文件时指向 `mmc-meta.conf`。未设置时 MetaService 无法启动。 |
 | `MMC_LOCAL_CONFIG_PATH` | 无（必填） | LocalService 配置文件路径，指向 `mmc.conf`（推荐，融合/分离部署共用）；使用自行拆分的独立配置文件时指向 `mmc-local.conf`。LocalService 初始化时读取。 |
-| `MMC_LOCAL_SERVICE_BACKEND_ID` | 无 | kv_event 后端标识（如 Pod IP）。配置项 `ock.mmc.local_service.backend_id` 为空时回退到此值。 |
+| `MMC_LOCAL_SERVICE_BACKEND_ID` | 无 | kv_event 后端标识及节点亲和的节点标识（如 Pod IP）。同一存储节点的多个 rank 应使用相同且稳定的值，不同节点必须不同。配置项 `ock.mmc.local_service.backend_id` 为空时回退到此值。 |
 | `MMC_LOCAL_SERVICE_NODE_LABEL` | 无 | 本地配置的 node_label 为空时使用。最多 63 字节，超长时 LocalService 启动失败。 |
 | `MMC_LOCAL_SERVICE_ROLE` | `writer` | 节点角色：`writer`（P 侧，参与写分布）/ `memory`（D 侧，只做内存）。配置项 `ock.mmc.local_service.role` 未显式配置时回退到此值；仅 `alloc_strategy = local_first` 时有意义。 |
 | `MMC_LOCAL_SERVICE_DRAM_SIZE` | 无 | 覆盖配置项 `ock.mmc.local_service.dram.size`，**优先于配置文件**。分离部署共用一份配置文件时，推理进程设置为 `0` 表示自身不贡献 DRAM，独立 LocalService 进程不设置以沿用文件值。支持 `0`、`0GB`、`600GB` 等格式；非法值会打印错误日志并回退到配置文件值。 |

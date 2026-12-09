@@ -167,11 +167,14 @@ void DefineMmcStructModule(py::module_ &m)
          Default constructor.
          Initializes:
            - preferredLocalServiceIDs = {}
-           - replicaNum = 0
+           - replicaNum = 1
+           - sessionIds = {}
      )pbdoc")
         .def_readwrite("replicaNum", &ReplicateConfig::replicaNum, R"pbdoc(
          Less than or equal to 8.
      )pbdoc")
+        .def_readwrite("sessionIds", &ReplicateConfig::sessionIds,
+                       "Optional per-key Session IDs, at most 128 bytes each; empty entries use legacy placement.")
         .def_readwrite("preferredLocalServiceIDs", &ReplicateConfig::preferredLocalServiceIDs, R"pbdoc(
          List of instance IDs for forced storage. The values in the list must be unique,
          and the list size must be equal to replicaNum.
@@ -1207,14 +1210,9 @@ PYBIND11_MODULE(_pymmc, m)
             },
             py::arg("keys"), py::arg("buffer_ptrs"), py::arg("sizes"),
             py::arg("direct") = static_cast<int32_t>(SMEMB_COPY_H2G), py::arg("replicateConfig") = defaultConfig)
-        .def(
-            "batch_alloc",
-            [](MmcacheStore &self, const std::vector<std::string> &keys, const std::vector<size_t> &sizes,
-               uint16_t media, uint64_t leaseTtlMs) {
-                py::gil_scoped_release release;
-                return self.BatchMalloc(keys, sizes, media, leaseTtlMs);
-            },
-            py::arg("keys"), py::arg("sizes"), py::arg("media") = 1, py::arg("leaseTtlMs") = 0) // MEDIA_DRAM
+        .def("batch_alloc", &MmcacheStore::BatchMalloc, py::call_guard<py::gil_scoped_release>(), py::arg("keys"),
+             py::arg("sizes"), py::arg("media") = 1, py::arg("leaseTtlMs") = 0,
+             py::arg("replicateConfig") = defaultConfig) // MEDIA_DRAM
         .def(
             "batch_copy",
             [](MmcacheStore &self, const I64Array &gva_ptrs, const I64Array &buffer_ptrs, const I64Array &sizes,

@@ -10,6 +10,7 @@
  * See the Mulan PSL v2 for more details.
 */
 
+#include <cstdint>
 #include <iostream>
 #include <unistd.h>
 
@@ -32,8 +33,18 @@ constexpr int MAX_KEY_LEN = 256;
 constexpr uint64_t MMC_DEVICE_VA_START = 0x100000000000UL; // NPU上的地址空间起始: 16T
 constexpr uint64_t MMC_DEVICE_VA_SIZE = 0x80000000000UL;   // NPU上的地址空间范围: 8T
 
-static bool CopyPutOptions(const ReplicateConfig &replicateConfig, mmc_put_options &options)
+// Own the strings and pointer array referenced by mmc_put_options until the call returns.
+struct PutSessionIds {
+    std::vector<std::string> values;
+    std::vector<const char *> pointers;
+};
+
+static bool CopyPutOptions(const ReplicateConfig &replicateConfig, mmc_put_options &options, PutSessionIds &sessionIds,
+                           size_t keyCount = 1)
 {
+    if (!ValidateSessionIds(replicateConfig.sessionIds, keyCount)) {
+        return false;
+    }
     if (replicateConfig.preferredLocalServiceIDs.size() > MAX_BLOB_COPIES) {
         MMC_LOG_ERROR("vector size is " << replicateConfig.preferredLocalServiceIDs.size()
                                         << ", Maximum number of copies is " << MAX_BLOB_COPIES);
@@ -54,6 +65,13 @@ static bool CopyPutOptions(const ReplicateConfig &replicateConfig, mmc_put_optio
     std::copy(std::begin(replicateConfig.preferredLocalServiceIDs), std::end(replicateConfig.preferredLocalServiceIDs),
               std::begin(options.preferredLocalServiceIDs));
     options.replicaNum = replicateConfig.replicaNum;
+    sessionIds.values = replicateConfig.sessionIds;
+    sessionIds.pointers.reserve(sessionIds.values.size());
+    for (const auto &sessionId : sessionIds.values) {
+        sessionIds.pointers.push_back(sessionId.c_str());
+    }
+    options.sessionIds = sessionIds.pointers.empty() ? nullptr : sessionIds.pointers.data();
+    options.sessionIdCount = sessionIds.pointers.size();
     return true;
 }
 
@@ -256,7 +274,8 @@ int MmcacheStore::PutFrom(const std::string &key, void *buffer, size_t size, con
     mmc_buffer mmcBuffer = {.addr = reinterpret_cast<uint64_t>(buffer), .type = type, .offset = 0, .len = size};
 
     mmc_put_options options{};
-    auto temp = CopyPutOptions(replicateConfig, options);
+    PutSessionIds sessionIds;
+    auto temp = CopyPutOptions(replicateConfig, options, sessionIds);
     MMC_ASSERT_LOG_AND_RETURN(temp, "CopyPutOptions(replicateConfig, options) = " << temp, MMC_ERROR);
     TP_TRACE_BEGIN(TP_MMC_PY_PUT);
     const auto res = mmcc_put(key.c_str(), &mmcBuffer, options, 0);
@@ -282,6 +301,8 @@ std::vector<int> MmcacheStore::BatchRemove(const std::vector<std::string> &keys,
         return {};
     }
 
+    MMC_VALIDATE_RETURN(keys.size() <= UINT32_MAX, "Key count exceeds uint32_t range, keyCount:" << keys.size() << ".",
+                        {});
     results.resize(keys.size(), -1);
     const char **c_keys = new (std::nothrow) const char *[keys.size()];
     if (c_keys == nullptr) {
@@ -292,7 +313,7 @@ std::vector<int> MmcacheStore::BatchRemove(const std::vector<std::string> &keys,
         c_keys[i] = keys[i].c_str();
     }
     TP_TRACE_BEGIN(TP_MMC_PY_BATCH_REMOVE);
-    int32_t res = mmcc_batch_remove(c_keys, keys.size(), results.data(), flags);
+    int32_t res = mmcc_batch_remove(c_keys, static_cast<uint32_t>(keys.size()), results.data(), flags);
     TP_TRACE_END(TP_MMC_PY_BATCH_REMOVE, res);
     if (res != 0) {
         MMC_LOG_ERROR("remove_batch failed, res=" << res << ", keys.size=" << keys.size());
@@ -337,6 +358,8 @@ std::vector<int> MmcacheStore::BatchIsExist(const std::vector<std::string> &keys
         return {};
     }
 
+    MMC_VALIDATE_RETURN(keys.size() <= UINT32_MAX, "Key count exceeds uint32_t range, keyCount:" << keys.size() << ".",
+                        {});
     results.resize(keys.size(), -1);
     const char **c_keys = new (std::nothrow) const char *[keys.size()];
     if (c_keys == nullptr) {
@@ -347,7 +370,7 @@ std::vector<int> MmcacheStore::BatchIsExist(const std::vector<std::string> &keys
         c_keys[i] = keys[i].c_str();
     }
     TP_TRACE_BEGIN(TP_MMC_PY_BATCH_EXIST);
-    int32_t res = mmcc_batch_exist(c_keys, keys.size(), results.data(), 0);
+    int32_t res = mmcc_batch_exist(c_keys, static_cast<uint32_t>(keys.size()), results.data(), 0);
     TP_TRACE_END(TP_MMC_PY_BATCH_EXIST, res);
     if (res != 0) {
         MMC_LOG_ERROR("batch_exist failed:" << res);
@@ -397,7 +420,7 @@ KeyInfo MmcacheStore::GetKeyInfo(const std::string &key, uint32_t flag)
 
 std::vector<KeyInfo> MmcacheStore::BatchGetKeyInfo(const std::vector<std::string> &keys, uint32_t flag)
 {
-    uint32_t size = keys.size();
+    const size_t size = keys.size();
 
     if (keys.empty()) {
         MMC_LOG_DEBUG("key vector is empty");
@@ -409,7 +432,7 @@ std::vector<KeyInfo> MmcacheStore::BatchGetKeyInfo(const std::vector<std::string
         MMC_LOG_ERROR("Cannot malloc memory for keys! keys.size=" << keys.size());
         return {};
     }
-    for (uint32_t i = 0; i < size; ++i) {
+    for (size_t i = 0; i < size; ++i) {
         ckeys[i] = keys[i].c_str();
     }
 
@@ -430,7 +453,7 @@ std::vector<KeyInfo> MmcacheStore::BatchGetKeyInfo(const std::vector<std::string
     }
 
     std::vector<KeyInfo> infoList{};
-    for (uint32_t i = 0; i < size; ++i) {
+    for (size_t i = 0; i < size; ++i) {
         mmc_data_info &info = infoArr[i];
         if (!info.valid) {
             infoList.emplace_back(KeyInfo{0, 0});
@@ -458,6 +481,8 @@ int MmcacheStore::PrefetchKeys(std::vector<std::string> keys, uint8_t srcMedia, 
         return MMC_INVALID_PARAM;
     }
 
+    MMC_VALIDATE_RETURN(keys.size() <= UINT32_MAX, "Key count exceeds uint32_t range, keyCount:" << keys.size() << ".",
+                        MMC_INVALID_PARAM);
     const char **ckeys = new (std::nothrow) const char *[keys.size()];
     if (ckeys == nullptr) {
         MMC_LOG_ERROR("Cannot malloc memory for keys! keys.size=" << keys.size());
@@ -467,7 +492,7 @@ int MmcacheStore::PrefetchKeys(std::vector<std::string> keys, uint8_t srcMedia, 
         ckeys[i] = keys[i].c_str();
     }
 
-    auto ret = mmcc_prefetch_keys(ckeys, keys.size(), srcMedia, dstMedia, flags);
+    auto ret = mmcc_prefetch_keys(ckeys, static_cast<uint32_t>(keys.size()), srcMedia, dstMedia, flags);
     delete[] ckeys;
     return ret;
 }
@@ -479,6 +504,8 @@ int MmcacheStore::EvictKeys(std::vector<std::string> keys, uint8_t srcMedia, uin
         return MMC_INVALID_PARAM;
     }
 
+    MMC_VALIDATE_RETURN(keys.size() <= UINT32_MAX, "Key count exceeds uint32_t range, keyCount:" << keys.size() << ".",
+                        MMC_INVALID_PARAM);
     const char **ckeys = new (std::nothrow) const char *[keys.size()];
     if (ckeys == nullptr) {
         MMC_LOG_ERROR("Cannot malloc memory for keys! keys.size=" << keys.size());
@@ -488,7 +515,7 @@ int MmcacheStore::EvictKeys(std::vector<std::string> keys, uint8_t srcMedia, uin
         ckeys[i] = keys[i].c_str();
     }
 
-    auto ret = mmcc_evict_keys(ckeys, keys.size(), srcMedia, dstMedia, flags);
+    auto ret = mmcc_evict_keys(ckeys, static_cast<uint32_t>(keys.size()), srcMedia, dstMedia, flags);
     delete[] ckeys;
     return ret;
 }
@@ -498,7 +525,7 @@ std::vector<int> MmcacheStore::BatchPutFrom(const std::vector<std::string> &keys
                                             const ReplicateConfig &replicateConfig)
 {
     const size_t count = keys.size();
-    MMC_VALIDATE_RETURN(count > 0, "key vector is empty", {});
+    MMC_VALIDATE_RETURN(count > 0 && count <= UINT32_MAX, "Invalid key count, keyCount:" << count << ".", {});
 
     std::vector<int> results(count, MMC_INVALID_PARAM);
     if (buffers.size() != count || sizes.size() != count) {
@@ -530,14 +557,19 @@ std::vector<int> MmcacheStore::BatchPutFrom(const std::vector<std::string> &keys
     }
 
     mmc_put_options options{};
-    auto temp = CopyPutOptions(replicateConfig, options);
-    MMC_ASSERT_LOG_AND_RETURN(temp, "CopyPutOptions(replicateConfig, options) = " << temp, results);
+    PutSessionIds sessionIds;
+    auto temp = CopyPutOptions(replicateConfig, options, sessionIds, keys.size());
+    MMC_ASSERT_LOG_AND_RETURN(temp, "CopyPutOptions(replicateConfig, options, keys.size()) = " << temp, results);
     TP_TRACE_BEGIN(TP_MMC_PY_BATCH_PUT);
     // 这里传 ALLOC_RANDOM 表示「未配置分配策略时」的默认行为（纯随机分配）；
     // 若 MetaService 侧配置了 ock.mmc.alloc_strategy = local_first / arrange，
     // meta 的 HandleAlloc/HandleBatchAlloc 会用 meta 配置覆盖请求侧低字节策略，以 meta 为准。
-    mmcc_batch_put(keyArray.data(), count, bufferArray.data(), options, ALLOC_RANDOM, results.data());
-    TP_TRACE_END(TP_MMC_PY_BATCH_PUT, 0);
+    const auto ret = mmcc_batch_put(keyArray.data(), static_cast<uint32_t>(count), bufferArray.data(), &options,
+                                    ALLOC_RANDOM, results.data());
+    TP_TRACE_END(TP_MMC_PY_BATCH_PUT, ret);
+    if (ret != MMC_OK) {
+        MMC_LOG_ERROR("Batch put failed, keyCount:" << count << ", ret:" << ret << ".");
+    }
     for (size_t i = 0; i < count; i++) {
         results[i] = ReturnWrapper(results[i], keys[i]);
     }
@@ -548,7 +580,7 @@ std::vector<int> MmcacheStore::BatchGetInto(const std::vector<std::string> &keys
                                             const std::vector<size_t> &sizes, const int32_t direct)
 {
     size_t count = keys.size();
-    MMC_VALIDATE_RETURN(count > 0, "key vector is empty", {});
+    MMC_VALIDATE_RETURN(count > 0 && count <= UINT32_MAX, "Invalid key count, keyCount:" << count << ".", {});
 
     std::vector<int> results(count, MMC_INVALID_PARAM);
     if (buffers.size() != count || sizes.size() != count) {
@@ -583,7 +615,7 @@ std::vector<int> MmcacheStore::BatchGetInto(const std::vector<std::string> &keys
                           .len = static_cast<uint64_t>(sizes[i])};
     }
     TP_TRACE_BEGIN(TP_MMC_PY_BATCH_GET);
-    auto ret = mmcc_batch_get(keyArray.data(), count, bufferArray.data(), 0, results.data());
+    auto ret = mmcc_batch_get(keyArray.data(), static_cast<uint32_t>(count), bufferArray.data(), 0, results.data());
     TP_TRACE_END(TP_MMC_PY_BATCH_GET, ret);
     (void)ret;
     return results;
@@ -635,7 +667,8 @@ int MmcacheStore::PutFromLayers(const std::string &key, const std::vector<void *
     }
 
     mmc_put_options options{};
-    auto temp = CopyPutOptions(replicateConfig, options);
+    PutSessionIds sessionIds;
+    auto temp = CopyPutOptions(replicateConfig, options, sessionIds);
     MMC_ASSERT_LOG_AND_RETURN(temp, "CopyPutOptions(replicateConfig, options) = " << temp, MMC_ERROR);
     Result res;
     MmcBufferArray bufArr;
@@ -664,7 +697,8 @@ std::vector<int> MmcacheStore::BatchPutFromLayers(const std::vector<std::string>
     MMC_ASSERT_LOG_AND_RETURN(MmcClientDefault::GetInstance() != nullptr, "MmcClientDefault::GetInstance() is nullptr",
                               {});
     const size_t batchSize = keys.size();
-    MMC_VALIDATE_RETURN(batchSize > 0, "key vector is empty", {});
+    MMC_VALIDATE_RETURN(batchSize > 0 && batchSize <= UINT32_MAX, "Invalid key count, keyCount:" << batchSize << ".",
+                        {});
 
     std::vector<int> results(batchSize, MMC_INVALID_PARAM);
 
@@ -708,7 +742,8 @@ std::vector<int> MmcacheStore::BatchPutFromLayers(const std::vector<std::string>
     }
 
     mmc_put_options options{};
-    auto temp = CopyPutOptions(replicateConfig, options);
+    PutSessionIds sessionIds;
+    auto temp = CopyPutOptions(replicateConfig, options, sessionIds, keys.size());
     MMC_ASSERT_LOG_AND_RETURN(temp, "opyPutOptions(replicateConfig, options) = " << temp, results);
     TP_TRACE_BEGIN(TP_MMC_PY_BATCH_PUT_LAYERS);
     std::vector<MmcBufferArray> bufferArrays;
@@ -791,7 +826,8 @@ std::vector<int> MmcacheStore::BatchGetIntoLayers(const std::vector<std::string>
     MMC_ASSERT_LOG_AND_RETURN(MmcClientDefault::GetInstance() != nullptr, "MmcClientDefault::GetInstance() is nullptr",
                               {});
     const size_t batchSize = keys.size();
-    MMC_VALIDATE_RETURN(batchSize > 0, "key vector is empty", {});
+    MMC_VALIDATE_RETURN(batchSize > 0 && batchSize <= UINT32_MAX, "Invalid key count, keyCount:" << batchSize << ".",
+                        {});
 
     std::vector<int> results(batchSize, MMC_INVALID_PARAM);
 
@@ -903,7 +939,8 @@ int MmcacheStore::ReturnWrapper(const int result, const std::string &key)
 int MmcacheStore::Put(const std::string &key, mmc_buffer &buffer, const ReplicateConfig &replicateConfig)
 {
     mmc_put_options options{};
-    auto temp = CopyPutOptions(replicateConfig, options);
+    PutSessionIds sessionIds;
+    auto temp = CopyPutOptions(replicateConfig, options, sessionIds);
     MMC_ASSERT_LOG_AND_RETURN(temp, "CopyPutOptions(replicateConfig, options); = " << temp, MMC_ERROR);
     TP_TRACE_BEGIN(TP_MMC_PY_PUT);
     const auto res = mmcc_put(key.c_str(), &buffer, options, 0);
@@ -917,6 +954,8 @@ int MmcacheStore::PutBatch(const std::vector<std::string> &keys, std::vector<mmc
 {
     const size_t count = keys.size();
     MMC_VALIDATE_RETURN(count > 0, "key vector is empty", 0);
+    MMC_VALIDATE_RETURN(count <= UINT32_MAX, "Key count exceeds uint32_t range, keyCount:" << count << ".",
+                        MMC_INVALID_PARAM);
 
     std::vector<int> results(count, MMC_INVALID_PARAM);
     if (buffers.size() != count) {
@@ -932,14 +971,20 @@ int MmcacheStore::PutBatch(const std::vector<std::string> &keys, std::vector<mmc
     }
 
     mmc_put_options options{};
-    auto temp = CopyPutOptions(replicateConfig, options);
-    MMC_ASSERT_LOG_AND_RETURN(temp, "CopyPutOptions(replicateConfig, options) = " << temp, MMC_INVALID_PARAM);
+    PutSessionIds sessionIds;
+    auto temp = CopyPutOptions(replicateConfig, options, sessionIds, keys.size());
+    MMC_ASSERT_LOG_AND_RETURN(temp, "CopyPutOptions(replicateConfig, options, keys.size()) = " << temp,
+                              MMC_INVALID_PARAM);
     TP_TRACE_BEGIN(TP_MMC_PY_BATCH_PUT);
     // 这里传 ALLOC_RANDOM 表示「未配置分配策略时」的默认行为（纯随机分配）；
     // 若 MetaService 侧配置了 ock.mmc.alloc_strategy = local_first / arrange，
     // meta 的 HandleAlloc/HandleBatchAlloc 会用 meta 配置覆盖请求侧低字节策略，以 meta 为准。
-    mmcc_batch_put(keyArray.data(), count, bufferArray.data(), options, ALLOC_RANDOM, results.data());
-    TP_TRACE_END(TP_MMC_PY_BATCH_PUT, 0);
+    const auto ret = mmcc_batch_put(keyArray.data(), static_cast<uint32_t>(count), bufferArray.data(), &options,
+                                    ALLOC_RANDOM, results.data());
+    TP_TRACE_END(TP_MMC_PY_BATCH_PUT, ret);
+    if (ret != MMC_OK) {
+        MMC_LOG_ERROR("Batch put failed, keyCount:" << count << ", ret:" << ret << ".");
+    }
     for (size_t i = 0; i < count; i++) {
         results[i] = ReturnWrapper(results[i], keys[i]);
         if (results[i] != MMC_OK) {
@@ -988,7 +1033,7 @@ mmc_buffer MmcacheStore::Get(const std::string &key)
 std::vector<mmc_buffer> MmcacheStore::GetBatch(const std::vector<std::string> &keys)
 {
     size_t count = keys.size();
-    MMC_VALIDATE_RETURN(count > 0, "key vector is empty", {});
+    MMC_VALIDATE_RETURN(count > 0 && count <= UINT32_MAX, "Invalid key count, keyCount:" << count << ".", {});
 
     std::vector<int> results(count, MMC_INVALID_PARAM);
     std::vector<mmc_buffer> buffers(count, {0, 0, 0, 0});
@@ -1026,7 +1071,7 @@ std::vector<mmc_buffer> MmcacheStore::GetBatch(const std::vector<std::string> &k
     }
     // 3. call batch get api
     TP_TRACE_BEGIN(TP_MMC_PY_BATCH_GET);
-    auto ret = mmcc_batch_get(keyArray.data(), count, buffers.data(), 0, results.data());
+    auto ret = mmcc_batch_get(keyArray.data(), static_cast<uint32_t>(count), buffers.data(), 0, results.data());
     TP_TRACE_END(TP_MMC_PY_BATCH_GET, ret);
     if (ret != MMC_OK) {
         for (size_t i = 0; i < count; ++i) {
@@ -1050,8 +1095,8 @@ std::vector<mmc_buffer> MmcacheStore::GetBatch(const std::vector<std::string> &k
 
 std::vector<int> MmcacheStore::BatchAddLease(const std::vector<std::string> &keys, uint64_t leaseTtlMs)
 {
-    if (keys.empty()) {
-        MMC_LOG_ERROR("Invalid batch add lease input, key size:" << keys.size());
+    if (keys.empty() || keys.size() > UINT32_MAX) {
+        MMC_LOG_ERROR("Invalid batch add lease input, keyCount:" << keys.size() << ".");
         return {};
     }
     std::vector<int> results(keys.size(), MMC_INVALID_PARAM);
@@ -1060,15 +1105,15 @@ std::vector<int> MmcacheStore::BatchAddLease(const std::vector<std::string> &key
         keyArray[i] = keys[i].c_str();
     }
     TP_TRACE_BEGIN(TP_MMC_PY_BATCH_ADD_LEASE);
-    Result ret = mmcc_batch_add_lease(keyArray.data(), keys.size(), leaseTtlMs, results.data());
+    Result ret = mmcc_batch_add_lease(keyArray.data(), static_cast<uint32_t>(keys.size()), leaseTtlMs, results.data());
     TP_TRACE_END(TP_MMC_PY_BATCH_ADD_LEASE, ret);
     return results;
 }
 
 int MmcacheStore::BatchRemoveLease(const std::vector<std::string> &keys)
 {
-    if (keys.empty()) {
-        MMC_LOG_ERROR("Invalid batch remove lease input, key size:" << keys.size());
+    if (keys.empty() || keys.size() > UINT32_MAX) {
+        MMC_LOG_ERROR("Invalid batch remove lease input, keyCount:" << keys.size() << ".");
         return MMC_INVALID_PARAM;
     }
     std::vector<const char *> keyArray(keys.size());
@@ -1076,14 +1121,17 @@ int MmcacheStore::BatchRemoveLease(const std::vector<std::string> &keys)
         keyArray[i] = keys[i].c_str();
     }
     TP_TRACE_BEGIN(TP_MMC_PY_BATCH_REMOVE_LEASE);
-    Result ret = mmcc_batch_remove_lease(keyArray.data(), keys.size());
+    Result ret = mmcc_batch_remove_lease(keyArray.data(), static_cast<uint32_t>(keys.size()));
     TP_TRACE_END(TP_MMC_PY_BATCH_REMOVE_LEASE, ret);
     return ret;
 }
 
 std::vector<uintptr_t> MmcacheStore::BatchMalloc(const std::vector<std::string> &keys, const std::vector<size_t> &sizes,
-                                                 uint16_t media, uint64_t leaseTtlMs)
+                                                 uint16_t media, uint64_t leaseTtlMs,
+                                                 const ReplicateConfig &replicateConfig)
 {
+    MMC_VALIDATE_RETURN(!keys.empty() && keys.size() <= UINT32_MAX,
+                        "Invalid key count, keyCount:" << keys.size() << ".", {});
     std::vector<uintptr_t> gvas(keys.size(), 0);
     if (keys.size() != sizes.size()) {
         MMC_LOG_ERROR("Input vector sizes mismatch: keys=" << keys.size() << ", sizes=" << sizes.size());
@@ -1098,17 +1146,20 @@ std::vector<uintptr_t> MmcacheStore::BatchMalloc(const std::vector<std::string> 
     }
 
     mmc_put_options options{};
+    PutSessionIds sessionIds;
+    if (!CopyPutOptions(replicateConfig, options, sessionIds, keys.size()) || options.replicaNum != 1) {
+        MMC_LOG_ERROR("Invalid batch malloc configuration, replicaNum:" << options.replicaNum << ".");
+        return gvas;
+    }
     options.mediaType = media;
-    options.policy = NATIVE_AFFINITY;
-    options.replicaNum = 1;
-    std::fill(std::begin(options.preferredLocalServiceIDs), std::end(options.preferredLocalServiceIDs), -1);
     std::vector<const char *> keyArray(keys.size());
     for (size_t i = 0; i < keys.size(); ++i) {
         keyArray[i] = keys[i].c_str();
     }
     std::vector<uint64_t> gvaValues(keys.size(), 0);
     TP_TRACE_BEGIN(TP_MMC_PY_BATCH_ALLOC);
-    Result ret = mmcc_batch_malloc(keyArray.data(), keys.size(), sizes.data(), options, leaseTtlMs, gvaValues.data());
+    Result ret = mmcc_batch_malloc(keyArray.data(), static_cast<uint32_t>(keys.size()), sizes.data(), options,
+                                   leaseTtlMs, gvaValues.data());
     TP_TRACE_END(TP_MMC_PY_BATCH_ALLOC, ret);
     if (ret != MMC_OK) {
         MMC_LOG_ERROR("Batch malloc failed, ret:" << ret << ".");
@@ -1123,6 +1174,8 @@ std::vector<uintptr_t> MmcacheStore::BatchMalloc(const std::vector<std::string> 
 int MmcacheStore::BatchCopy(std::vector<void *> &gvas, std::vector<void *> &buffers, std::vector<size_t> &sizes,
                             const int32_t direct, uint32_t flag)
 {
+    MMC_VALIDATE_RETURN(sizes.size() <= UINT32_MAX, "Copy count exceeds uint32_t range, count:" << sizes.size() << ".",
+                        MMC_INVALID_PARAM);
     if (gvas.size() != buffers.size() || gvas.size() != sizes.size()) {
         MMC_LOG_ERROR("Input vector sizes mismatch: gvas=" << gvas.size() << ", buffers=" << buffers.size()
                                                            << ", sizes=" << sizes.size());
@@ -1133,7 +1186,8 @@ int MmcacheStore::BatchCopy(std::vector<void *> &gvas, std::vector<void *> &buff
         gvaValues[i] = reinterpret_cast<uint64_t>(gvas[i]);
     }
     TP_TRACE_BEGIN(TP_MMC_PY_BATCH_COPY);
-    Result ret = mmcc_batch_copy(gvaValues.data(), buffers.data(), sizes.data(), sizes.size(), direct, flag);
+    Result ret = mmcc_batch_copy(gvaValues.data(), buffers.data(), sizes.data(), static_cast<uint32_t>(sizes.size()),
+                                 direct, flag);
     TP_TRACE_END(TP_MMC_PY_BATCH_COPY, ret);
     return ret;
 }
@@ -1141,8 +1195,8 @@ int MmcacheStore::BatchCopy(std::vector<void *> &gvas, std::vector<void *> &buff
 std::vector<int> MmcacheStore::BatchWriteFinish(const std::vector<std::string> &keys,
                                                 const std::vector<int32_t> &writeResults)
 {
-    if (keys.empty()) {
-        MMC_LOG_ERROR("Invalid batch write finish input, key size:" << keys.size());
+    if (keys.empty() || keys.size() > UINT32_MAX) {
+        MMC_LOG_ERROR("Invalid batch write finish input, keyCount:" << keys.size() << ".");
         return {};
     }
     if (keys.size() != writeResults.size()) {
@@ -1156,7 +1210,8 @@ std::vector<int> MmcacheStore::BatchWriteFinish(const std::vector<std::string> &
         keyArray[i] = keys[i].c_str();
     }
     TP_TRACE_BEGIN(TP_MMC_PY_BATCH_WRITE_FINISH);
-    Result ret = mmcc_batch_write_finish(keyArray.data(), keys.size(), writeResults.data(), outResults.data());
+    Result ret = mmcc_batch_write_finish(keyArray.data(), static_cast<uint32_t>(keys.size()), writeResults.data(),
+                                         outResults.data());
     TP_TRACE_END(TP_MMC_PY_BATCH_WRITE_FINISH, ret);
     (void)ret;
     return outResults;

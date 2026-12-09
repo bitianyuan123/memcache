@@ -55,7 +55,7 @@ int32_t mmcc_unregister_buffer(uint64_t addr, uint64_t size);
  *
  * @param key              [in] key of data, less than 256
  * @param buf              [in] data to be put
- * @param options          [in] options for put operation
+ * @param options          [in] Put options; sessionIdCount is 0 or 1
  * @param flags            [in] optional flags, reserved
  * @return 0 if successful
  */
@@ -128,7 +128,7 @@ int32_t mmcc_batch_remove_lease(const char **keys, uint32_t keys_count);
  * @param keys             [in] keys of data, the length of key is less than 256
  * @param keys_count       [in] Count of keys
  * @param sizes            [in] Size of each GVA blob
- * @param options          [in] Options for allocation
+ * @param options          [in] Allocation options; sessionIdCount is 0 or matches keys_count
  * @param lease_ttl_ms     [in] Lease time to add, in milliseconds. If 0, use meta service configured lease TTL
  * @param gvas             [out] GVA of each key; 0 for allocation failures, UINT64_MAX for readable SSD-only hits
  * @return 0 if successfully
@@ -243,11 +243,11 @@ int32_t mmcc_evict_keys(const char **keys, uint32_t keys_count, uint16_t src_med
  * @param keys           [in] Array of keys for the data objects
  * @param keys_count     [in] Number of keys in the array
  * @param bufs           [in] Array of data buffers to be put
- * @param options        [in] Options for the batch put operation
+ * @param options        [in] Non-null put options; sessionIdCount is 0 or matches keys_count
  * @param flags          [in] Optional flags, reserved
  * @return 0 if successful
  */
-int32_t mmcc_batch_put(const char **keys, uint32_t keys_count, const mmc_buffer *bufs, mmc_put_options &options,
+int32_t mmcc_batch_put(const char **keys, uint32_t keys_count, const mmc_buffer *bufs, const mmc_put_options *options,
                        uint32_t flags, int *results);
 
 /**

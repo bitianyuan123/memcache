@@ -12,6 +12,8 @@
 #ifndef __MEMFABRIC_MMC_DEF_H__
 #define __MEMFABRIC_MMC_DEF_H__
 
+#include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #define DISCOVERY_URL_SIZE               1024
@@ -179,24 +181,29 @@ typedef struct {
     uint64_t len;
 } mmc_buffer;
 
-enum affinity_policy : int {
-    NATIVE_AFFINITY = 0,
-};
+typedef enum affinity_policy
+#ifdef __cplusplus
+    : int
+#endif
+{ NATIVE_AFFINITY = 0,
+} affinity_policy;
 
 #define MAX_BLOB_COPIES 8
 
-constexpr uint32_t GET_KEY_INFO_FOR_LAYER_WISE = 1;
-constexpr uint32_t GET_DATA_FOR_LAYER_WISE = 1;
-constexpr uint32_t MMC_REMOVE_FLAG_LAZY = 1U << 0; /* 懒删除：标记为优先淘汰，按首次懒删除的 FIFO 顺序自然淘汰 */
+#define GET_KEY_INFO_FOR_LAYER_WISE 1U
+#define GET_DATA_FOR_LAYER_WISE     1U
+#define MMC_REMOVE_FLAG_LAZY        (1U << 0) /* 懒删除：标记为优先淘汰，按首次懒删除的 FIFO 顺序自然淘汰 */
 /* 保留SSD副本：仅释放内存层，key降级为SSD-only，不删SSD数据与元数据 */
 /* 与 LAZY 同时置位时：内存层懒删除，淘汰时仅释放内存层，SSD 副本始终保留 */
-constexpr uint32_t MMC_REMOVE_FLAG_KEEP_SSD = 1U << 1;
+#define MMC_REMOVE_FLAG_KEEP_SSD (1U << 1)
 
 typedef struct {
     uint16_t mediaType;
     affinity_policy policy;
     uint16_t replicaNum; // Less than or equal to MAX_BLOB_COPIES=8
     int32_t preferredLocalServiceIDs[MAX_BLOB_COPIES];
+    const char *const *sessionIds; // Optional array of one C string per key, at most 128 bytes each.
+    size_t sessionIdCount;         // 0 if sessionIds is NULL, otherwise the number of keys.
 } mmc_put_options;
 
 typedef struct {

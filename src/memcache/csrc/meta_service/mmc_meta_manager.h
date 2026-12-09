@@ -32,6 +32,7 @@
 #include "mmc_locality_distribution.h"
 #include "mmc_defrag_evict.h"
 #include "mmc_global_allocator.h"
+#include "mmc_types.h"
 #include "mmc_mem_obj_meta.h"
 #include "mmc_meta_container.h"
 #include "mmc_meta_backup_mgr.h"
@@ -42,6 +43,7 @@
 
 namespace ock {
 namespace mmc {
+struct BatchStorageStatRequest;
 
 /**
  * @brief drain 统计
@@ -217,7 +219,8 @@ struct GetByRankContext {
     std::vector<size_t> deferredLockList; // 待统一申请读租约的内存和 SSD 直读命中项下标。
 
     // 以下字段仅用于 SSD 元数据分离模式下的存储查询和 SSD-only key 回温。
-    const std::vector<uint64_t> &sizes; // 已查询的 value size；为空时查询 SSD。
+    std::vector<StorageObjectInfo> storageInfos;
+    std::vector<uint64_t> sizes;        // 已查询的 value size；为空时查询 SSD。
     std::vector<size_t> missingIndexes; // Meta 缺失 key 的原始下标。
 
     /**
@@ -283,9 +286,17 @@ struct DrainEvictionResult {
 
 class MmcMetaManager : public MmcReferable {
     friend class TestMmcMetaManager;
+    friend class SessionAffinityMetaTest;
     friend class TestRankBlobIndexFallback;
 
 public:
+    std::vector<MmcLocation> GetAllocationLocations(uint16_t media)
+    {
+        const auto type =
+            media == MEDIA_NONE ? globalAllocator_->GetTopLayerMediumType() : static_cast<MediaType>(media);
+        return globalAllocator_->GetMediaLocations(type);
+    }
+
     explicit MmcMetaManager(uint64_t defaultTtl, uint16_t evictThresholdHigh, uint16_t evictThresholdLow,
                             const MmcMetaExtConfig &extConfig = {}, uint32_t evictYieldInterval = 0,
                             uint32_t evictYieldDurationUs = 100,
@@ -475,11 +486,12 @@ public:
      * @param blobList          [in] if not empty, the allocator will be rebuild from blobList
      */
     Result Mount(const MmcLocation &loc, const MmcLocalMemlInitInfo &localMemInitInfo,
-                 std::vector<std::pair<std::string, MmcMemBlobDesc>> &blobList, bool enableMaxValueMode = false);
+                 std::vector<std::pair<std::string, MmcMemBlobDesc>> &blobList, bool enableMaxValueMode = false,
+                 const SessionRebuildHints &sessionIds = {});
 
     Result Mount(const std::vector<MmcLocation> &locs, const std::vector<MmcLocalMemlInitInfo> &localMemInitInfos,
                  std::vector<std::pair<std::string, MmcMemBlobDesc>> &blobList, const StorageOptions &storageOptions,
-                 bool enableMaxValueMode = false);
+                 bool enableMaxValueMode = false, const SessionRebuildHints &sessionIds = {});
 
     /**
      * @brief unmount the mempool contributor at given location
@@ -523,7 +535,8 @@ public:
      * @param keys             [in] keys to prefetch
      * @param sizes            [in] storage value sizes aligned with keys
      */
-    Result AsyncPrefetchKeys(const std::vector<std::string> &keys, const std::vector<uint64_t> &sizes = {});
+    Result AsyncPrefetchKeys(const std::vector<std::string> &keys, const std::vector<uint64_t> &sizes = {},
+                             const std::vector<StorageObjectInfo> &storageInfos = {});
 
     /**
      * @brief Prefetch a single key from SSD to DRAM.
@@ -792,6 +805,15 @@ public:
         return !storageRanks_.empty();
     }
 
+    std::vector<MmcLocation> GetSessionAllocationLocations(uint16_t media);
+
+    void SetStorageAllocationPreparer(std::function<void(std::vector<AllocOptions> &)> preparer)
+    {
+        prepareStorageAllocations_ = std::move(preparer);
+    }
+
+    std::string GetObjectSessionId(const std::string &key, const MmcMemBlobDesc &source);
+
     Result ValidateSsdMetadataSeparation(bool separated) const
     {
         if (ssdMetadataSeparationResolved_.load(std::memory_order_acquire) && IsSsdMetadataSeparated() != separated) {
@@ -818,15 +840,17 @@ public:
     Result GetRandomStorageRank(uint32_t preferredRank, uint32_t &storageRank) const noexcept;
 
     /**
-     * @brief 通过 RPC 批量查询存储 key 的存在性和大小
-     * @param keys             [in] 待查询的 key
+     * @brief 通过 RPC 批量查询存储 key 的存在性、大小和可选 Session ID
+     * @param request          [in] 待查询的 key 和 Session 查询标志
      * @param results          [out] 每个 key 的查询结果
-     * @param sizes            [out] 每个 key 的存储 value size
+     * @param infos            [out] 每个 key 的存储大小和 Session ID
      * @param requestRank      [in] 请求来源 rank，用于优先选择存储节点
      * @param storageRank      [out] 实际执行查询的存储节点，可为空
      */
-    Result BatchStorageStatRpc(const std::vector<std::string> &keys, std::vector<Result> &results,
-                               std::vector<uint64_t> &sizes, uint32_t requestRank, uint32_t *storageRank = nullptr);
+    Result BatchStorageStatRpc(const BatchStorageStatRequest &request, std::vector<Result> &results,
+                               std::vector<StorageObjectInfo> &infos, uint32_t requestRank,
+                               uint32_t *storageRank = nullptr);
+    std::vector<AllocOptions> PrepareStorageAllocations(const std::vector<StorageObjectInfo> &infos);
 
     /**
      * @brief 同步查询存储，按预取策略异步回温命中的 key
@@ -852,6 +876,8 @@ public:
     }
 
 private:
+    Result AllocWithNodeFallback(const AllocOptions &options, std::vector<MmcMemBlobPtr> &blobs);
+
     Result ExistKeyCore(const std::string &key, MmcMemObjMetaPtr &memObj, MmcMemBlobPtr &upperBlob,
                         MmcMemBlobPtr &lowerBlob);
     Result ResolveAndFillMetaDesc(const std::string &key, uint64_t operateId, MmcBlobFilterPtr filterPtr,
@@ -863,7 +889,8 @@ private:
     Result CopyBlob(const std::string &key, const MmcMemObjMetaPtr &objMeta, const MmcMemBlobDesc &srcBlob,
                     const MmcLocation &dstLoc);
 
-    Result RebuildMeta(std::vector<std::pair<std::string, MmcMemBlobDesc>> &blobList);
+    Result RebuildMeta(std::vector<std::pair<std::string, MmcMemBlobDesc>> &blobList,
+                       const SessionRebuildHints &sessionIds = {});
 
     Result RemoveBlobs(uint32_t rank, MediaType mediaType);
     Result RemoveBlobsForDeadRank(uint32_t rank, MediaType mediaType);
@@ -1154,7 +1181,8 @@ private:
      * @param storageSize      [in] 存储 value size
      * @param context          [in/out] 批量查询结果和回温分组
      */
-    void PrepareBatchRewarmBlob(size_t index, uint64_t storageSize, GetByRankContext &context);
+    void PrepareBatchRewarmBlob(size_t index, const StorageObjectInfo &info, const AllocOptions &options,
+                                GetByRankContext &context);
 
     /**
      * @brief 为普通 Meta key 准备 SSD 回温任务，并加入对应 rank 的回温分组
@@ -1290,6 +1318,7 @@ private:
     MmcThreadPoolPtr removeThreadPool_;
     // shard 级并行池（EraseIf / IterateIf 共用）：线程数按 shard 数对齐（上限 kShardLruPoolMax）
     MmcThreadPoolPtr shardLruThreadPool_;
+    std::function<void(std::vector<AllocOptions> &)> prepareStorageAllocations_;
     // 由首次成功的存储注册确定，在当前 manager 生命周期内保持固定。
     std::atomic<bool> ssdMetadataSeparated_{false};
     std::atomic<bool> ssdMetadataSeparationResolved_{false};

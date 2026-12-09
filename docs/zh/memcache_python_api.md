@@ -880,7 +880,8 @@ assert result == 0
 
 ##### get_key_info / batch_get_key_info 补充说明
 
-- 这两个接口的实际签名分别为 `store.get_key_info(key, flag=0)` 和 `store.batch_get_key_info(keys, flag=0)`。
+- 省略 `flag` 时按 layer-wise 方式查询，需要时从 SSD 回温。
+- 显式传入 `flag=0` 时只查询元数据。在 SSD 元数据分离模式下，如果 key 只存在于 shared SSD，返回对象大小和一条 SSD 位置。该位置的 rank 为执行本次查询的节点，GVA 为 `0`。
 - `KeyInfo` 除 `size()`、`loc_list()`、`type_list()` 外，还提供 `gva_list()`，用于返回每个 blob 对应的 GVA 列表。
 
 ```python
@@ -960,7 +961,7 @@ ret = store.batch_remove_lease(keys)
 ##### batch_alloc
 
 ```python
-gvas = store.batch_alloc(keys, sizes, media=1, leaseTtlMs=0)
+gvas = store.batch_alloc(keys, sizes, media=1, leaseTtlMs=0, replicateConfig=defaultConfig)
 ```
 
 **功能**
@@ -973,6 +974,8 @@ gvas = store.batch_alloc(keys, sizes, media=1, leaseTtlMs=0)
 - `sizes`：每个 key 对应的数据大小列表，长度必须与 `keys` 一致。
 - `media`：申请的介质类型，默认值为 `1`（`MEDIA_DRAM`）；`0` 表示 `MEDIA_HBM`。
 - `leaseTtlMs`：要增加的租约时间，单位为毫秒，默认为 `0`。为 `0` 时使用 meta 侧配置项 `ock.mmc.meta.lease_ttl_ms`。
+
+- `replicateConfig`：可选分配配置，`replicaNum` 必须为 1；通过 `sessionIds` 指定逐 key Session 亲和。
 
 **返回值**
 
@@ -1255,10 +1258,16 @@ store.close()
 
 ### ReplicateConfig 配置类
 
-客户端复制配置结构体，用于设置数据复制策略：
+客户端写入和分配配置，用于设置副本、指定存储实例和 Session 亲和：
 
 - `replicaNum`：副本数，最大为8，默认为1。
 - `preferredLocalServiceIDs`：强制分配的实例ID列表，列表大小必须小于或等于replicaNum。
+- `sessionIds`：可选的逐 key Session ID 字符串列表。默认 `[]` 表示全部使用原分配策略；非空时长度必须与本次 keys 数量一致，单 key 写入时长度为 1。每个字符串最多 128 字节且不能包含 `\0`，空字符串表示对应 key 使用原策略，可在同一 batch 中混用。
+
+**使用注意事项：**
+
+- 只使用 Session 亲和时，填写 `sessionIds` 即可，`replicaNum` 和 `preferredLocalServiceIDs` 保持默认值。
+- **Session 亲和优先于 `preferredLocalServiceIDs`**，适用于所有 put 类接口和 `batch_alloc`。对应 key 的 Session ID 非空时，不使用指定实例的分配策略；Session ID 为空时，按 `preferredLocalServiceIDs` 处理，未指定实例则使用原默认策略。
 
 ## 错误码
 

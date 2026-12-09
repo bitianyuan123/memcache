@@ -126,10 +126,19 @@ Result MetaNetServer::HandleBmRegister(const NetContextPtr &context)
         MMC_LOG_ERROR("Failed to deserialize BmRegisterRequest: " << getResult);
         return getResult;
     }
+    SessionRebuildHints sessionIds;
+    for (size_t index = 0; index < req.sessionIds_.size(); ++index) {
+        if (!req.sessionIds_[index].empty()) {
+            const auto inserted = sessionIds.emplace(req.blobList_[index].first, req.sessionIds_[index]);
+            if (!inserted.second && inserted.first->second != req.sessionIds_[index]) {
+                MMC_LOG_WARN("Conflicting rebuild Session hints, keep first owner, item:" << index << ".");
+            }
+        }
+    }
     TP_TRACE_BEGIN(TP_MMC_META_BM_REGISTER);
     const StorageOptions storageOptions{req.storageEnabled_, req.ssdMetadataSeparated_, req.slot_};
     auto result = metaService_->BmRegister(req.rank_, req.mediaType_, req.addr_, req.capacity_, req.blobList_,
-                                           storageOptions, req.backendId_, req.nodeLabel_, req.role_);
+                                           storageOptions, req.backendId_, req.nodeLabel_, req.role_, sessionIds);
     TP_TRACE_END(TP_MMC_META_BM_REGISTER, result);
     MMC_LOG_TRACE("HandleBmRegister rank: " << req.rank_ << ", storageEnabled: " << req.storageEnabled_
                                             << ", rebuild blob size: " << req.blobList_.size() << ", ret: " << result);
@@ -216,21 +225,10 @@ Result MetaNetServer::HandleAlloc(const NetContextPtr &context)
     MMC_ASSERT_LOG_AND_RETURN(context != nullptr, "context is nullptr", MMC_ERROR);
     AllocRequest req;
     AllocResponse resp;
-    context->GetRequest<AllocRequest>(req);
+    MMC_RETURN_ERROR(context->GetRequest<AllocRequest>(req), "Deserialize allocation request failed.");
     MMC_LOG_DEBUG("HandleAlloc: caller rankId=" << req.rankId_ << ", key=" << req.key_
                                                 << ", flags=" << req.options_.flags_);
-    // 全局分配策略由 MetaService 统一管理：per-writer 不再携带策略，请求默认 flags=0 走 InnerAlloc 的
-    // default:ArrangeLocality（无 preferred rank 时退化为随机分散）。meta 显式配置 arrrange/local_first
-    // 时统一覆盖请求侧(低字节)策略，高位 GVA 掩码保留。
-    const uint32_t metaStrategy = metaService_->Options().allocStrategy;
-    if (metaStrategy == ALLOC_ARRANGE || metaStrategy == ALLOC_LOCAL_FIRST) {
-        req.options_.flags_ = (req.options_.flags_ & ~0xFF) | metaStrategy;
-    }
-    // ALLOC_LOCAL_FIRST: preferredRank_扩展为权重选中backendId包含的所有ranks，
-    // alloc时LocalFirstAssign会先逐个尝试这些ranks，全部失败则回退到全局随机(ALLOC_RANDOM)
-    if ((req.options_.flags_ & 0xFF) == ALLOC_LOCAL_FIRST) {
-        metaService_->GetMetaMgrProxy()->ExpandLocalFirstRanks(req.options_, req.rankId_);
-    }
+    metaService_->PrepareAllocationOptions(req.options_, req.rankId_);
     auto &metaMgrProxy = metaService_->GetMetaMgrProxy();
     TP_TRACE_BEGIN(TP_MMC_META_PUT);
     const auto result = metaMgrProxy->Alloc(req, resp);
@@ -261,21 +259,13 @@ Result MetaNetServer::HandleBatchAlloc(const NetContextPtr &context)
     MMC_LOG_DEBUG("HandleBatchAlloc start. caller rankId=" << req.rankId_ << ", Keys count: " << req.keys_.size()
                                                            << ", OperateId: " << req.operateId_ << ", Flags: "
                                                            << req.flags_ << ", leaseTtlMs: " << req.leaseTtlMs_);
-    // ALLOC_LOCAL_FIRST: 扩展preferredRank_为目标backendId所有rank（expand+shuffle 在函数内打点）
-    const uint32_t metaStrategy = metaService_->Options().allocStrategy;
-    for (size_t i = 0; i < req.options_.size(); ++i) {
-        // 全局分配策略由 MetaService 统一管理：覆盖请求侧(低字节)策略，保留高位 GVA 掩码。
-        if (metaStrategy == ALLOC_ARRANGE || metaStrategy == ALLOC_LOCAL_FIRST) {
-            req.options_[i].flags_ = (req.options_[i].flags_ & ~0xFF) | metaStrategy;
-        }
-        if ((req.options_[i].flags_ & 0xFF) == ALLOC_LOCAL_FIRST) {
-            metaService_->GetMetaMgrProxy()->ExpandLocalFirstRanks(req.options_[i], req.rankId_);
-        }
-    }
+    TP_TRACE_BEGIN(TP_MMC_META_PREPARE_BATCH_ALLOC);
+    metaService_->PrepareBatchAllocationOptions(req.options_, req.rankId_);
+    TP_TRACE_END(TP_MMC_META_PREPARE_BATCH_ALLOC, MMC_OK);
     auto &metaMgrProxy = metaService_->GetMetaMgrProxy();
-    TP_TRACE_BEGIN(TP_MMC_META_BATCH_PUT);
+    TP_TRACE_BEGIN(TP_MMC_META_BATCH_ALLOC);
     Result batchResult = metaMgrProxy->BatchAlloc(req, resp);
-    TP_TRACE_END(TP_MMC_META_BATCH_PUT, batchResult);
+    TP_TRACE_END(TP_MMC_META_BATCH_ALLOC, batchResult);
     if (batchResult != MMC_OK) {
         MMC_LOG_ERROR("BatchAlloc failed. Keys count: " << req.keys_.size() << ", Error: " << batchResult);
     }

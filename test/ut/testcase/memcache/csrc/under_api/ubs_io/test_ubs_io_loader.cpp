@@ -10,45 +10,25 @@
  * See the Mulan PSL v2 for more details.
  */
 
-#include <cstring>
+#include <dlfcn.h>
 #include <gtest/gtest.h>
-#include <mockcpp/mockcpp.hpp>
 #include "dl_ubsio_api.h"
 
-using namespace ock::mmc;
-
-namespace {
-int32_t UnusedInit(int32_t)
-{
-    return MMC_OK;
-}
-
-void UnusedExit() {}
-
-void *LoadWithoutInitInfoQuery(void *, const char *name)
-{
-    if (std::strcmp(name, "UbsioGetInitInfo") == 0) {
-        return nullptr;
-    }
-    if (std::strcmp(name, "UbsioKvCacheExit") == 0) {
-        return reinterpret_cast<void *>(UnusedExit);
-    }
-    return reinterpret_cast<void *>(UnusedInit);
-}
-} // namespace
+namespace ock::mmc {
+Result LoadWithMissingSymbol(Result (*load)(), void *handle, const char *symbol);
 
 TEST(UbsIoLoaderTest, MissingInitInfoSymbolRejectsLibrary)
 {
     DlUbsioApi::CleanupLibrary();
-    int handleStorage = 0;
-    void *handle = &handleStorage;
-    MOCKER(static_cast<void *(*)(const char *, int)>(dlopen)).stubs().will(returnValue(handle));
-    MOCKER(static_cast<void *(*)(void *, const char *)>(dlsym)).stubs().will(invoke(LoadWithoutInitInfoQuery));
-    MOCKER(static_cast<int (*)(void *)>(dlclose)).expects(once()).with(eq(handle)).will(returnValue(0));
-    EXPECT_EQ(DlUbsioApi::LoadLibrary(), MMC_ERROR);
+    void *handle = dlopen("libubsio_kvc.so.1", RTLD_NOW | RTLD_LOCAL);
+    ASSERT_NE(handle, nullptr) << dlerror();
+    EXPECT_EQ(LoadWithMissingSymbol(DlUbsioApi::LoadLibrary, handle, "UbsioGetInitInfo"), MMC_ERROR);
     UbsioInitInfo info{UBSIO_UNDERFS_BUTT, 0, 0};
     EXPECT_EQ(DlUbsioApi::UbsioGetInitInfo(info), MMC_NOT_INITIALIZED);
     EXPECT_EQ(info.underFsType, UBSIO_UNDERFS_BUTT);
+
+    EXPECT_EQ(DlUbsioApi::LoadLibrary(), MMC_OK);
     DlUbsioApi::CleanupLibrary();
-    GlobalMockObject::verify();
+    EXPECT_EQ(dlclose(handle), 0);
 }
+} // namespace ock::mmc

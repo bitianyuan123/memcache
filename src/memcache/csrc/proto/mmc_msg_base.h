@@ -59,7 +59,8 @@ enum LOCAL_META_OPCODE_REQ : int16_t {
     ML_PREFETCH_REQ = 26,           /* prefetch keys from SSD to DRAM */
     ML_EVICT_REQ = 27,              /* evict keys from DRAM to SSD */
     ML_BATCH_PROMOTE_REQ = 28,      /* promote keys in LRU without blob access */
-    LM_BATCH_STORAGE_STAT_REQ = 29, /* query UBSIO file status and size by keys in batch */
+    LM_BATCH_STORAGE_STAT_REQ = 29, /* query UBSIO file status, size and Session ID by keys in batch */
+    ML_OPCODE_REQ_COUNT,
 };
 
 enum LOCAL_META_OPCODE_RESP : int16_t {

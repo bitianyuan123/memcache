@@ -106,6 +106,81 @@ TEST(ClientBatchAlloc, UninitializedClientReturnsZeroForEveryKey)
     EXPECT_EQ(gvas, std::vector<uintptr_t>(keys.size(), 0));
 }
 
+TEST(ClientSessionAffinity, OptionalAndMixedSessionValidation)
+{
+    constexpr size_t KEY_COUNT = 3;
+    EXPECT_TRUE(ValidateSessionIds({}, KEY_COUNT));
+    EXPECT_TRUE(ValidateSessionIds({"session-a", "", "session-b"}, KEY_COUNT));
+    EXPECT_TRUE(ValidateSessionIds({"", "", ""}, KEY_COUNT));
+    EXPECT_TRUE(ValidateSessionIds({std::string(MAX_SESSION_ID_BYTES, 's')}, 1U));
+    EXPECT_FALSE(ValidateSessionIds({std::string(MAX_SESSION_ID_BYTES + 1U, 's')}, 1U));
+    EXPECT_FALSE(ValidateSessionIds({"session-a"}, KEY_COUNT));
+}
+
+TEST(ClientSessionAffinity, MixedKeysKeepLegacyFlagsAndGvaMallocMarker)
+{
+    MmcClientDefault client("session_test");
+    mmc_put_options options{};
+    options.replicaNum = 1;
+    options.policy = NATIVE_AFFINITY;
+    std::fill(std::begin(options.preferredLocalServiceIDs), std::end(options.preferredLocalServiceIDs), -1);
+    const std::string maxSessionId(MAX_SESSION_ID_BYTES, 's');
+    const std::vector<const char *> sessionIds{"session-a", "", maxSessionId.c_str()};
+    options.sessionIds = sessionIds.data();
+    options.sessionIdCount = sessionIds.size();
+    const uint32_t flags = ALLOC_RANDOM | ALLOC_FLAGS_GVA_MALLOC_MASK;
+    for (size_t index = 0; index < options.sessionIdCount; ++index) {
+        AllocOptions result;
+        ASSERT_EQ(client.PrepareAllocOpt(TEST_SIZE, options, flags, result, index), MMC_OK);
+        EXPECT_EQ(result.sessionId_, options.sessionIds[index]);
+        EXPECT_NE(result.flags_ & ALLOC_FLAGS_GVA_MALLOC_MASK, 0U);
+        if (result.sessionId_.empty()) {
+            EXPECT_EQ(result.flags_, flags);
+            EXPECT_EQ(result.preferredRank_.size(), 1U);
+        } else {
+            EXPECT_EQ(result.flags_ & 0xFFU, ALLOC_SESSION_AFFINITY);
+            EXPECT_TRUE(result.preferredRank_.empty());
+        }
+    }
+}
+
+TEST(ClientSessionAffinity, BatchRetryKeepsOriginalKeySessionAssociation)
+{
+    mmc_put_options options{};
+    const std::vector<const char *> sessionIds{"session-a", "", "session-c", "session-d"};
+    options.sessionIds = sessionIds.data();
+    options.sessionIdCount = sessionIds.size();
+    constexpr size_t FIRST_RETRY = 1;
+    constexpr size_t SECOND_RETRY = 3;
+    const auto retry = SelectPutRetrySessionIds(options, {SECOND_RETRY, FIRST_RETRY});
+    EXPECT_EQ(retry, (std::vector<const char *>{sessionIds[SECOND_RETRY], sessionIds[FIRST_RETRY]}));
+    EXPECT_EQ(options.sessionIdCount, sessionIds.size());
+    EXPECT_TRUE(SelectPutRetrySessionIds({}, {SECOND_RETRY, FIRST_RETRY}).empty());
+}
+
+TEST(ClientSessionAffinity, MixedBatchPreservesExplicitRanksForUnspecifiedSessions)
+{
+    constexpr int32_t FORCED_RANK = 7;
+    MmcClientDefault client("mixed_preferred_rank_test");
+    mmc_put_options options{};
+    options.replicaNum = 1;
+    std::fill(std::begin(options.preferredLocalServiceIDs), std::end(options.preferredLocalServiceIDs), -1);
+    options.preferredLocalServiceIDs[0] = FORCED_RANK;
+    const std::vector<const char *> sessionIds{"session-a", nullptr};
+    options.sessionIds = sessionIds.data();
+    options.sessionIdCount = sessionIds.size();
+    const uint32_t flags = ALLOC_RANDOM | ALLOC_FLAGS_GVA_MALLOC_MASK;
+    AllocOptions session;
+    ASSERT_EQ(client.PrepareAllocOpt(TEST_SIZE, options, flags, session, 0), MMC_OK);
+    EXPECT_EQ(session.flags_, ALLOC_SESSION_AFFINITY | ALLOC_FLAGS_GVA_MALLOC_MASK);
+    EXPECT_TRUE(session.preferredRank_.empty());
+    constexpr size_t LEGACY_KEY_INDEX = 1;
+    AllocOptions legacy;
+    ASSERT_EQ(client.PrepareAllocOpt(TEST_SIZE, options, flags, legacy, LEGACY_KEY_INDEX), MMC_OK);
+    EXPECT_EQ(legacy.flags_, ALLOC_FORCE_BY_RANK | ALLOC_FLAGS_GVA_MALLOC_MASK);
+    EXPECT_EQ(legacy.preferredRank_, (std::vector<uint32_t>{static_cast<uint32_t>(FORCED_RANK)}));
+}
+
 TEST(ClientBatchGet, CopyFailureOnlyUpdatesSubmittedKeyIndices)
 {
     MmcClientDefault client("batch_get_test");

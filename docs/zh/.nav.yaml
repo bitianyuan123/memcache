@@ -66,6 +66,7 @@ nav:
           - GVA直接读写功能: developer_guide/design_documents/GVA直接读写功能设计文档.md
           - MemCache+MemFabric配合协同支持主备功能: developer_guide/design_documents/MemCache+MemFabric配合协同支持主备功能设计文档.md
           - 节点亲和分配策略（local_first）: developer_guide/design_documents/节点亲和分配策略（local_first）设计文档.md
+          - Session 亲和分配: developer_guide/design_documents/Session亲和分配设计文档.md
           - 基于Tag的异构传输（待实现）: developer_guide/design_documents/基于Tag的异构传输（待实现）.md
           - 客户端定时上报metric数据方案: developer_guide/design_documents/MemCache 客户端定时上报metric数据方案.md
       - 贡献指南:

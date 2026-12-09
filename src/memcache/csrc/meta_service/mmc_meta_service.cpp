@@ -13,7 +13,10 @@
 #include "common/mmc_functions.h"
 
 #include <algorithm>
+#include <map>
 #include <memory>
+#include <new>
+#include <random>
 #include <utility>
 
 #include "mmc_logger.h"
@@ -29,11 +32,43 @@
 #include "mmc_rest_api_facade.h"
 #include "mmc_smem_bm_helper.h"
 #include "mmc_ptracer.h"
+#include "mmc_session_affinity.h"
 #include "spdlogger4c.h"
 #include "spdlogger.h"
 
 namespace ock {
 namespace mmc {
+
+// 节点亲和分配：目标 backendId 内部打乱 ranks 的随机源；thread_local 保证线程内可重入
+thread_local std::mt19937 gExpandRanksRng(std::random_device{}());
+
+namespace {
+
+class SessionAffinityLogger : public AffinityLogger {
+public:
+    void LogError(const AffinityError &result) noexcept override
+    {
+        MMC_LOG_ERROR("Build Session affinity order failed, status:"
+                      << static_cast<int>(result.status) << ", nodeCount:" << result.nodeCount
+                      << ", backendIndex:" << result.backendIndex << ", sessionLength:" << result.sessionLength
+                      << ", backendLength:" << result.backendLength << ".");
+    }
+};
+
+std::string RanksToString(const std::vector<uint32_t> &ranks)
+{
+    std::string s = "[";
+    for (size_t i = 0; i < ranks.size(); ++i) {
+        if (i > 0) {
+            s += ",";
+        }
+        s += std::to_string(ranks[i]);
+    }
+    s += "]";
+    return s;
+}
+
+} // namespace
 
 Result MmcMetaService::Start(const mmc_meta_service_config_t &options)
 {
@@ -124,6 +159,11 @@ Result MmcMetaService::Start(const mmc_meta_service_config_t &options)
                                           BackupReadLease &lease) {
         return metaMgrProxy_->GetMetaManager()->AcquireBackupReadLease(key, source, lease);
     };
+    backupConf->getSessionId = [this](const std::string &key, const MmcMemBlobDesc &source) {
+        return metaMgrProxy_->GetMetaManager()->GetObjectSessionId(key, source);
+    };
+    metaMgrProxy_->GetMetaManager()->SetStorageAllocationPreparer(
+        [this](std::vector<AllocOptions> &options) { PrepareBatchAllocationOptions(options, UINT32_MAX); });
     backupConf->releaseReadLease = [this](const BackupReadLease &lease) {
         metaMgrProxy_->GetMetaManager()->ReleaseBackupReadLease(lease);
     };
@@ -221,7 +261,8 @@ Result MmcMetaService::BmRegister(uint32_t rank, std::vector<uint16_t> mediaType
                                   std::vector<uint64_t> capacity,
                                   std::vector<std::pair<std::string, MmcMemBlobDesc>> &blobList,
                                   const StorageOptions &storageOptions, const std::string &backendId,
-                                  const std::string &nodeLabel, const std::string &role)
+                                  const std::string &nodeLabel, const std::string &role,
+                                  const SessionRebuildHints &sessionIds)
 {
     std::lock_guard<std::mutex> guard(mutex_);
     if (!started_) {
@@ -257,8 +298,12 @@ Result MmcMetaService::BmRegister(uint32_t rank, std::vector<uint16_t> mediaType
                                                           << ", separated=" << storageOptions.ssdMetadataSeparated);
     }
     MMC_RETURN_ERROR(metaBackUpMgrPtr_->Load(blobList), "Mount loc { " << rank << " } load backup failed");
-    MMC_RETURN_ERROR(metaMgrProxy_->Mount(locs, infos, blobList, storageOptions, options_.enableMaxValueMode),
-                     "Mount loc { " << rank << " } failed");
+    const auto mountResult =
+        metaMgrProxy_->Mount(locs, infos, blobList, storageOptions, options_.enableMaxValueMode, sessionIds);
+    if (mountResult != MMC_OK) {
+        RebuildSessionAffinityTopology();
+        MMC_RETURN_ERROR(mountResult, "Mount loc { " << rank << " } failed");
+    }
     metaBackUpMgrPtr_->ActivateRank(rank);
     MMC_LOG_TRACE("Mount loc {rank:" << rank << ", rebuild size:" << blobList.size() << ", mediaNum:" << typeNum
                                      << "} finish");
@@ -276,6 +321,7 @@ Result MmcMetaService::BmRegister(uint32_t rank, std::vector<uint16_t> mediaType
     // 注意放在 Mount 之后：Mount 失败时不应该留下 registry 条目。
     (void)metaMgrProxy_->RegisterRank(rank, nodeLabel, backendId, mediaType, storageOptions.storageEnabled, role);
 
+    RebuildSessionAffinityTopology();
     MMC_LOG_TRACE("BmRegister rank=" << rank << ", node_label=" << nodeLabel << ", backend_id=" << backendId
                                      << ", media_num=" << mediaType.size() << ", rebuild_blobs=" << blobList.size());
     return MMC_OK;
@@ -299,8 +345,11 @@ Result MmcMetaService::BmUnregisterWithoutLock(uint32_t rank, uint16_t mediaType
     }
 
     MmcLocation loc{rank, static_cast<MediaType>(mediaType)};
-    MMC_RETURN_ERROR(metaMgrProxy_->Unmount(loc, deadRank),
-                     "Unmount loc { " << rank << ", " << mediaType << " } failed");
+    const auto unmountResult = metaMgrProxy_->Unmount(loc, deadRank);
+    if (unmountResult != MMC_OK) {
+        RebuildSessionAffinityTopology();
+        MMC_RETURN_ERROR(unmountResult, "Unmount loc { " << rank << ", " << mediaType << " } failed");
+    }
     MMC_LOG_DEBUG("Unmount loc: " << loc << " finish");
     if (rankMediaTypeMap_.find(rank) != rankMediaTypeMap_.end() &&
         rankMediaTypeMap_[rank].find(mediaType) != rankMediaTypeMap_[rank].end()) {
@@ -311,6 +360,7 @@ Result MmcMetaService::BmUnregisterWithoutLock(uint32_t rank, uint16_t mediaType
     }
     // 介质全部摘除后，rank 已不属于集群：清掉 MetaManager 里的 registry
     EraseRankRegistryIfEmpty(rank);
+    RebuildSessionAffinityTopology();
     return MMC_OK;
 }
 
@@ -505,6 +555,7 @@ void MmcMetaService::Stop()
         UnregisterPeriodicTask("evict_check");
         UnregisterPeriodicTask("metrics_report");
         started_ = false;
+        std::atomic_store_explicit(&sessionAffinityTopology_, SessionAffinityTopologyPtr{}, std::memory_order_release);
     }
     // 反注册 broken handler：停机期间断链不再触发 ClearResource（started_=false 也会早退，
     // 但这里先解绑可避免停机过程中反复进入 ClearResource 抢 mutex_）。
@@ -523,6 +574,197 @@ void MmcMetaService::Stop()
     metadata_.clear();
     ock::smem::StoreFactory::DestroyStore(options_.configStoreURL);
     MMC_LOG_TRACE("Stop MmcMetaServiceDefault (" << name_ << ") at " << options_.discoveryURL);
+}
+
+void MmcMetaService::PrepareAllocationOptions(AllocOptions &options, uint32_t callerRank)
+{
+    if (!options.sessionId_.empty()) {
+        options.preparationResult_ = ExpandSessionAffinityRanks(options);
+        return;
+    }
+    const uint32_t strategy = Options().allocStrategy;
+    if (strategy == ALLOC_ARRANGE || strategy == ALLOC_LOCAL_FIRST) {
+        options.flags_ = (options.flags_ & ~0xFFU) | strategy;
+    }
+    if ((options.flags_ & 0xFFU) == ALLOC_LOCAL_FIRST) {
+        metaMgrProxy_->ExpandLocalFirstRanks(options, callerRank);
+    }
+}
+
+void MmcMetaService::PrepareBatchAllocationOptions(std::vector<AllocOptions> &options, uint32_t callerRank)
+{
+    // All Session groups in this batch use one snapshot; grouped options remain owned by the request.
+    const auto topology = std::atomic_load_explicit(&sessionAffinityTopology_, std::memory_order_acquire);
+    if (topology == nullptr || topology->defaultMedia >= MEDIA_SSD) {
+        MMC_LOG_ERROR("Session topology is unavailable or has no memory media.");
+        for (auto &option : options) {
+            if (option.sessionId_.empty()) {
+                PrepareAllocationOptions(option, callerRank);
+            } else {
+                option.preparationResult_ = MMC_INVALID_PARAM;
+            }
+        }
+        return;
+    }
+
+    SessionAffinityBatchGroups groups;
+    GroupBatchAllocationOptions(options, callerRank, topology->defaultMedia, groups);
+    for (uint16_t media = MEDIA_HBM; media < MEDIA_SSD; ++media) {
+        PrepareSessionAffinityGroups(groups[media], topology->media[media], media);
+    }
+}
+
+// 按介质、session对请求进行分类
+void MmcMetaService::GroupBatchAllocationOptions(std::vector<AllocOptions> &options, uint32_t callerRank,
+                                                 uint16_t defaultMedia, SessionAffinityBatchGroups &groups)
+{
+    for (auto &option : options) {
+        if (option.sessionId_.empty()) {
+            PrepareAllocationOptions(option, callerRank);
+        } else {
+            const uint16_t media = option.mediaType_ >= MEDIA_SSD ? defaultMedia : option.mediaType_;
+            groups[media][option.sessionId_].push_back(&option);
+        }
+    }
+}
+
+void MmcMetaService::PrepareSessionAffinityGroups(const SessionAffinityMediaGroups &groups,
+                                                  const SessionAffinityMediaTopology &nodes, uint16_t media)
+{
+    for (const auto &group : groups) {
+        std::vector<NodeScore> order;
+        const auto result = BuildSessionAffinityOrder(group.first, nodes, order);
+        for (auto *option : group.second) {
+            option->preparationResult_ = result;
+            if (result == MMC_OK) {
+                FillSessionAffinityOptions(*option, nodes, order, media);
+            }
+        }
+    }
+}
+
+void MmcMetaService::GroupSessionAffinityRanks(const std::vector<MmcLocation> &locations,
+                                               std::map<std::string, std::vector<uint32_t>> &nodeRanks)
+{
+    for (const auto &location : locations) {
+        const auto backendId = metaMgrProxy_->GetMetaManager()->GetBackendId(location.rank_);
+        if (!backendId.empty()) {
+            nodeRanks[backendId].push_back(location.rank_);
+        }
+    }
+}
+
+bool MmcMetaService::BuildSessionAffinityMediaTopology(uint16_t media, SessionAffinityMediaTopology &nodes)
+{
+    const auto locations = metaMgrProxy_->GetMetaManager()->GetSessionAllocationLocations(media);
+    std::map<std::string, std::vector<uint32_t>> nodeRanks;
+    GroupSessionAffinityRanks(locations, nodeRanks);
+    nodes.backendIds.reserve(nodeRanks.size());
+    nodes.ranks.reserve(nodeRanks.size());
+    for (auto &node : nodeRanks) {
+        nodes.backendIds.push_back(node.first);
+        nodes.rankCount += node.second.size();
+        nodes.ranks.push_back(std::move(node.second));
+    }
+    return !locations.empty();
+}
+
+std::shared_ptr<MmcMetaService::SessionAffinityTopology> MmcMetaService::BuildSessionAffinityTopology()
+{
+    auto topology = std::make_shared<SessionAffinityTopology>();
+    for (uint16_t media = MEDIA_HBM; media < MEDIA_SSD; ++media) {
+        const bool hasMedia = BuildSessionAffinityMediaTopology(media, topology->media[media]);
+        if (hasMedia && topology->defaultMedia == MEDIA_NONE) {
+            topology->defaultMedia = media;
+        }
+    }
+    return topology;
+}
+
+void MmcMetaService::LogSessionAffinityTopology(const SessionAffinityTopology &topology) const
+{
+    for (uint16_t media = MEDIA_HBM; media < MEDIA_SSD; ++media) {
+        const auto &nodes = topology.media[media];
+        MMC_LOG_DEBUG("Session topology published, media:" << static_cast<MediaType>(media)
+                                                           << ", backendCount:" << nodes.backendIds.size()
+                                                           << ", rankCount:" << nodes.rankCount << ".");
+        for (size_t index = 0; index < nodes.backendIds.size(); ++index) {
+            MMC_LOG_DEBUG("Session topology mapping, media:" << static_cast<MediaType>(media)
+                                                             << ", backendId:" << nodes.backendIds[index]
+                                                             << ", ranks:" << RanksToString(nodes.ranks[index]) << ".");
+        }
+    }
+}
+
+void MmcMetaService::RebuildSessionAffinityTopology()
+{
+    // Topology writers hold mutex_; publish only after allocator and backend mapping updates.
+    SessionAffinityTopologyPtr topology;
+    try {
+        topology = BuildSessionAffinityTopology();
+        std::atomic_store_explicit(&sessionAffinityTopology_, topology, std::memory_order_release);
+    } catch (const std::bad_alloc &) {
+        std::atomic_store_explicit(&sessionAffinityTopology_, SessionAffinityTopologyPtr{}, std::memory_order_release);
+        MMC_LOG_ERROR("Build Session topology failed, ret:" << MMC_MALLOC_FAILED << ".");
+        return;
+    }
+    LogSessionAffinityTopology(*topology);
+}
+
+Result MmcMetaService::ExpandSessionAffinityRanks(AllocOptions &options)
+{
+    const auto topology = std::atomic_load_explicit(&sessionAffinityTopology_, std::memory_order_acquire);
+    if (topology == nullptr || topology->defaultMedia >= MEDIA_SSD) {
+        MMC_LOG_ERROR("Session topology is unavailable or has no memory media.");
+        return MMC_INVALID_PARAM;
+    }
+    const uint16_t media = options.mediaType_ >= MEDIA_SSD ? topology->defaultMedia : options.mediaType_;
+    return BuildSessionAffinityOptions(options, topology->media[media], media);
+}
+
+Result MmcMetaService::BuildSessionAffinityOrder(const std::string &sessionId,
+                                                 const SessionAffinityMediaTopology &nodes,
+                                                 std::vector<NodeScore> &order)
+{
+    AffinityRequest request{sessionId, nodes.backendIds};
+    SessionAffinityLogger logger;
+    const auto status = BuildAffinityOrder(request, order, logger);
+    if (status != AffinityStatus::Ok) {
+        return status == AffinityStatus::ResourceExhausted ? MMC_MALLOC_FAILED : MMC_INVALID_PARAM;
+    }
+    return MMC_OK;
+}
+
+Result MmcMetaService::BuildSessionAffinityOptions(AllocOptions &options, const SessionAffinityMediaTopology &nodes,
+                                                   uint16_t media)
+{
+    std::vector<NodeScore> order;
+    const auto result = BuildSessionAffinityOrder(options.sessionId_, nodes, order);
+    if (result != MMC_OK) {
+        return result;
+    }
+    FillSessionAffinityOptions(options, nodes, order, media);
+    return MMC_OK;
+}
+
+void MmcMetaService::FillSessionAffinityOptions(AllocOptions &options, const SessionAffinityMediaTopology &nodes,
+                                                const std::vector<NodeScore> &order, uint16_t media)
+{
+    options.preferredRank_.clear();
+    options.preferredRank_.reserve(nodes.rankCount);
+    options.sessionNodeEnds_.clear();
+    options.sessionNodeEnds_.reserve(order.size());
+    options.mediaType_ = media;
+    options.flags_ = (options.flags_ & ~0xFFU) | ALLOC_SESSION_AFFINITY;
+    for (const auto &node : order) {
+        const auto &ranks = nodes.ranks[node.backendIndex];
+        const auto offset = static_cast<std::vector<uint32_t>::difference_type>(options.preferredRank_.size());
+        options.preferredRank_.insert(options.preferredRank_.end(), ranks.begin(), ranks.end());
+        if (offset == 0) {
+            std::shuffle(options.preferredRank_.begin() + offset, options.preferredRank_.end(), gExpandRanksRng);
+        }
+        options.sessionNodeEnds_.push_back(options.preferredRank_.size());
+    }
 }
 
 void MmcMetaService::StartMetricsReportTask()
