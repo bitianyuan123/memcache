@@ -48,6 +48,86 @@ void AddWeight(std::vector<BackendTarget> &targets, const std::string &backendId
         targets.emplace_back(BackendTarget{backendId, static_cast<uint32_t>(delta)});
     }
 }
+
+std::pair<size_t, uint32_t> FindExchangePartner(const std::vector<BackendDistribution> &table, size_t writerIndex,
+                                                const std::string &localId)
+{
+    // 找持有 localId 份额最多的其他写者
+    size_t bestOtherIdx = SIZE_MAX;
+    uint32_t bestHeld = 0;
+    for (size_t k = 0; k < table.size(); ++k) {
+        if (k == writerIndex) {
+            continue;
+        }
+        for (auto &target : table[k].targets_) {
+            if (target.backendId_ == localId && target.weight_ > bestHeld) {
+                bestHeld = target.weight_;
+                bestOtherIdx = k;
+            }
+        }
+    }
+    return {bestOtherIdx, bestHeld};
+}
+
+void ExchangeLocalShares(std::vector<BackendDistribution> &table, size_t i)
+{
+    BackendDistribution &dist = table[i];
+    const std::string localId = dist.writerBackendId_;
+    // 交换前复制最大权重及其 backendId；随后更新权重可能导致 targets_ 扩容。
+    const auto maxTarget = std::max_element(
+        dist.targets_.begin(), dist.targets_.end(),
+        [](const BackendTarget &left, const BackendTarget &right) { return left.weight_ < right.weight_; });
+    if (maxTarget == dist.targets_.end() || maxTarget->weight_ == 0 || maxTarget->backendId_ == localId) {
+        return;
+    }
+    const std::string maxBackendId = maxTarget->backendId_;
+    const uint32_t maxWeight = maxTarget->weight_;
+    const auto [bestOtherIdx, bestHeld] = FindExchangePartner(table, i, localId);
+    if (bestOtherIdx == SIZE_MAX || bestHeld == 0) {
+        return;
+    }
+    const uint32_t exchange = std::min(maxWeight, bestHeld);
+    // 写者 dist：本地 +exchange，maxTarget -exchange（AddWeight 幂等，无引用失效）
+    AddWeight(dist.targets_, localId, static_cast<int32_t>(exchange));
+    AddWeight(dist.targets_, maxBackendId, -static_cast<int32_t>(exchange));
+    // 对方写者：本地(localId) -exchange，maxBackendId +exchange
+    BackendDistribution &other = table[bestOtherIdx];
+    AddWeight(other.targets_, localId, -static_cast<int32_t>(exchange));
+    AddWeight(other.targets_, maxBackendId, static_cast<int32_t>(exchange));
+    // 移除权重归零的条目，保持列表干净
+    auto eraseZero = [](std::vector<BackendTarget> &targets) {
+        targets.erase(
+            std::remove_if(targets.begin(), targets.end(), [](const BackendTarget &t) { return t.weight_ == 0; }),
+            targets.end());
+    };
+    eraseZero(dist.targets_);
+    eraseZero(other.targets_);
+}
+
+std::vector<size_t> BuildScanOrder(size_t selfIdx, size_t totalCount, const std::vector<std::string> &memoryBackendIds,
+                                   const std::unordered_map<std::string, size_t> &backendIndex)
+{
+    // 扫描顺序：自己 → 所有 memory（按 allBackendIds 顺序）→ 其余 backend（环形兜底）。
+    // 目的：让「远端份额」优先落到 memory 节点，避免写请求跨到别的 writer(P) 上。
+    // 正常配置下 memory 的账本总量 (m * n) 恰好等于所有 writer 的远端需求 (n * m)，
+    // 因此兜底段只是防御，不会真正消耗其他 writer 的份额。
+    std::vector<size_t> scanOrder;
+    scanOrder.reserve(totalCount);
+    scanOrder.push_back(selfIdx);
+    for (const auto &memId : memoryBackendIds) {
+        const auto it = backendIndex.find(memId);
+        if (it != backendIndex.end()) {
+            scanOrder.push_back(it->second);
+        }
+    }
+    for (size_t k = 1; k < totalCount; ++k) {
+        const size_t idx = (selfIdx + k) % totalCount;
+        if (std::find(scanOrder.begin(), scanOrder.end(), idx) == scanOrder.end()) {
+            scanOrder.push_back(idx);
+        }
+    }
+    return scanOrder;
+}
 } // namespace
 
 std::vector<BackendDistribution> BuildBackendDistribution(const std::vector<std::string> &allBackendIds,
@@ -78,25 +158,7 @@ std::vector<BackendDistribution> BuildBackendDistribution(const std::vector<std:
         dist.writerBackendId_ = writeId;
         uint32_t need = quota;
         const size_t selfIdx = (backendIndex.find(writeId) != backendIndex.end()) ? backendIndex[writeId] : 0;
-        // 扫描顺序：自己 → 所有 memory（按 allBackendIds 顺序）→ 其余 backend（环形兜底）。
-        // 目的：让「远端份额」优先落到 memory 节点，避免写请求跨到别的 writer(P) 上。
-        // 正常配置下 memory 的账本总量 (m * n) 恰好等于所有 writer 的远端需求 (n * m)，
-        // 因此兜底段只是防御，不会真正消耗其他 writer 的份额。
-        std::vector<size_t> scanOrder;
-        scanOrder.reserve(totalCount);
-        scanOrder.push_back(selfIdx);
-        for (const auto &memId : memoryBackendIds) {
-            const auto it = backendIndex.find(memId);
-            if (it != backendIndex.end()) {
-                scanOrder.push_back(it->second);
-            }
-        }
-        for (size_t k = 1; k < totalCount; ++k) {
-            const size_t idx = (selfIdx + k) % totalCount;
-            if (std::find(scanOrder.begin(), scanOrder.end(), idx) == scanOrder.end()) {
-                scanOrder.push_back(idx);
-            }
-        }
+        const auto scanOrder = BuildScanOrder(selfIdx, totalCount, memoryBackendIds, backendIndex);
         for (const size_t idx : scanOrder) {
             if (need == 0) {
                 break;
@@ -117,53 +179,7 @@ std::vector<BackendDistribution> BuildBackendDistribution(const std::vector<std:
     // 做等量置换（自己获得本地份额，对方获得 maxTarget 份额），保持各 backendId 被消耗总量守恒。
     // 注意：swap 过程中 targets_ 会 push_back，可能触发 vector 扩容使引用/指针失效，故一律按索引+重新查找操作。
     for (size_t i = 0; i < table.size(); ++i) {
-        BackendDistribution &dist = table[i];
-        const std::string localId = dist.writerBackendId_;
-        // 找权重最大条目（按索引，避免悬垂指针）
-        int maxIdx = -1;
-        for (size_t j = 0; j < dist.targets_.size(); ++j) {
-            if (maxIdx == -1 || dist.targets_[j].weight_ > dist.targets_[maxIdx].weight_) {
-                maxIdx = static_cast<int>(j);
-            }
-        }
-        if (maxIdx == -1 || dist.targets_[maxIdx].weight_ == 0 || dist.targets_[maxIdx].backendId_ == localId) {
-            continue;
-        }
-        const std::string maxBackendId = dist.targets_[maxIdx].backendId_;
-        const uint32_t maxWeight = dist.targets_[maxIdx].weight_;
-        // 找持有 localId 份额最多的其他写者
-        size_t bestOtherIdx = SIZE_MAX;
-        uint32_t bestHeld = 0;
-        for (size_t k = 0; k < table.size(); ++k) {
-            if (k == i) {
-                continue;
-            }
-            for (auto &target : table[k].targets_) {
-                if (target.backendId_ == localId && target.weight_ > bestHeld) {
-                    bestHeld = target.weight_;
-                    bestOtherIdx = k;
-                }
-            }
-        }
-        if (bestOtherIdx == SIZE_MAX || bestHeld == 0) {
-            continue;
-        }
-        const uint32_t exchange = std::min(maxWeight, bestHeld);
-        // 写者 dist：本地 +exchange，maxTarget -exchange（AddWeight 幂等，无引用失效）
-        AddWeight(dist.targets_, localId, static_cast<int32_t>(exchange));
-        AddWeight(dist.targets_, maxBackendId, -static_cast<int32_t>(exchange));
-        // 对方写者：本地(localId) -exchange，maxBackendId +exchange
-        BackendDistribution &other = table[bestOtherIdx];
-        AddWeight(other.targets_, localId, -static_cast<int32_t>(exchange));
-        AddWeight(other.targets_, maxBackendId, static_cast<int32_t>(exchange));
-        // 移除权重归零的条目，保持列表干净
-        auto eraseZero = [](std::vector<BackendTarget> &targets) {
-            targets.erase(
-                std::remove_if(targets.begin(), targets.end(), [](const BackendTarget &t) { return t.weight_ == 0; }),
-                targets.end());
-        };
-        eraseZero(dist.targets_);
-        eraseZero(other.targets_);
+        ExchangeLocalShares(table, i);
     }
     // print the distribution table to check the validity of the distribution
     LogBackendDistributionTable(table);

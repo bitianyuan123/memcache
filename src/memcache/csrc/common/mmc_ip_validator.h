@@ -159,8 +159,27 @@ public:
             return {};
         }
 
+        const std::string resolved_ip = ResolveFirstAddress(result);
+        freeaddrinfo(result);
+        if (resolved_ip.empty()) {
+            MMC_LOG_ERROR("Failed to resolve IP for domain: " << host_);
+            return {};
+        }
+        host_ = resolved_ip;
+        std::string out_url = protocol_;
+        if (is_ipv6_) {
+            out_url += "[" + resolved_ip + "]:" + std::to_string(port_);
+        } else {
+            out_url += resolved_ip + ":" + std::to_string(port_);
+        }
+        return out_url;
+    }
+
+private:
+    std::string ResolveFirstAddress(const addrinfo *result)
+    {
         std::string resolved_ip;
-        for (addrinfo *cur = result; cur != nullptr; cur = cur->ai_next) {
+        for (const addrinfo *cur = result; cur != nullptr; cur = cur->ai_next) {
             if (cur->ai_family == AF_INET) {
                 auto *addr4 = reinterpret_cast<sockaddr_in *>(cur->ai_addr);
                 char ip_str[INET_ADDRSTRLEN]{};
@@ -180,22 +199,8 @@ public:
                 break;
             }
         }
-        freeaddrinfo(result);
-        if (resolved_ip.empty()) {
-            MMC_LOG_ERROR("Failed to resolve IP for domain: " << host_);
-            return {};
-        }
-        host_ = resolved_ip;
-        std::string out_url = protocol_;
-        if (is_ipv6_) {
-            out_url += "[" + resolved_ip + "]:" + std::to_string(port_);
-        } else {
-            out_url += resolved_ip + ":" + std::to_string(port_);
-        }
-        return out_url;
+        return resolved_ip;
     }
-
-private:
     static std::vector<std::string> GetSupportedProtocols()
     {
         static const std::vector<std::string> protocols = {
@@ -207,22 +212,21 @@ private:
         return protocols;
     }
 
-    bool ParseUrl(const std::string &url)
+    std::string StripUrlProtocol(const std::string &url)
     {
-        std::string host_port;
-
-        protocol_ = "";
+        protocol_.clear();
         for (const auto &protocol : GetSupportedProtocols()) {
             if (url.find(protocol) == 0) {
-                host_port = url.substr(protocol.length());
                 protocol_ = protocol;
-                break;
+                return url.substr(protocol.length());
             }
         }
+        return url;
+    }
 
-        if (protocol_.empty()) {
-            host_port = url;
-        }
+    bool ParseUrl(const std::string &url)
+    {
+        const std::string host_port = StripUrlProtocol(url);
 
         size_t colon_pos = host_port.find_last_of(':');
         if (colon_pos == std::string::npos) {
@@ -242,7 +246,7 @@ private:
         }
 
         // 处理IPv6地址（包含在方括号中）
-        if (host.front() == '[' && host.back() == ']') {
+        if (!host.empty() && host.front() == '[' && host.back() == ']') {
             constexpr size_t kLeftBracketLen = 1;  // 左括号 '[' 长度
             constexpr size_t kRightBracketLen = 1; // 右括号 ']' 长度
             host_ = host.substr(kLeftBracketLen, host.length() - kLeftBracketLen - kRightBracketLen);

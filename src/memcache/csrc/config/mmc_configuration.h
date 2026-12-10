@@ -72,6 +72,7 @@ enum class ConfValueType {
 
 void StringToUpper(std::string &str);
 
+class KVParser;
 class Configuration;
 using ConfigurationPtr = MmcRef<Configuration>;
 
@@ -180,6 +181,16 @@ protected:
     void AddExternalConfPrefix(const std::string &prefix);
 
 private:
+    bool ApplyClientSettings(const local_config &config);
+
+    bool ApplyTlsSettings(const local_config &config);
+    void LogLoadedSettings(KVParser &kvParser, uint32_t size);
+    bool SetNumericValue(ConfValueType valueType, const std::string &key, const std::string &value);
+    void RegisterEvictionConfs();
+    void RegisterKvEventConfs();
+    void RegisterMetricsTlsConfs();
+    void RegisterHcomTlsConfs();
+
     bool SetWithStrAutoConvert(const std::string &key, const std::string &value);
 
     bool IsExternalConf(const std::string &key) const;
@@ -265,75 +276,10 @@ public:
         AddIgnoredConfPrefix("ubsio.");
     }
 
-    void GetMetaServiceConfig(mmc_meta_service_config_t &config)
-    {
-        SafeCopy(GetString(ConfConstant::OCK_MMC_META_SERVICE_URL), config.discoveryURL, DISCOVERY_URL_SIZE);
-        SafeCopy(GetString(ConfConstant::OCK_MMC_META_SERVICE_CONFIG_STORE_URL), config.configStoreURL,
-                 DISCOVERY_URL_SIZE);
-        SafeCopy(GetString(ConfConstant::OCK_MMC_META_SERVICE_HTTP_URL), config.httpURL, DISCOVERY_URL_SIZE);
+    void GetMetaServiceConfig(mmc_meta_service_config_t &config);
 
-        config.haEnable = GetBool(ConfConstant::OCK_MMC_META_HA_ENABLE);
-        std::string logLevelStr = GetString(ConfConstant::OCK_MMC_LOG_LEVEL);
-        StringToUpper(logLevelStr);
-        config.logLevel = MmcOutLogger::Instance().GetLogLevel(logLevelStr);
-
-        SafeCopy(GetLogPath(GetString(ConfConstant::OCK_MMC_LOG_PATH)), config.logPath, PATH_MAX_SIZE);
-
-        config.evictThresholdHigh = GetInt(ConfConstant::OKC_MMC_EVICT_THRESHOLD_HIGH);
-        config.evictThresholdLow = GetInt(ConfConstant::OKC_MMC_EVICT_THRESHOLD_LOW);
-        config.defragEvictThreshold = static_cast<uint16_t>(GetInt(ConfConstant::OKC_MMC_DEFRAG_EVICT_THRESHOLD));
-        config.prefetchEnabled = GetBool(ConfConstant::OCK_MMC_PREFETCH_ENABLED);
-        config.enableMaxValueMode = GetBool(ConfConstant::OCK_MMC_META_SERVICE_ENABLE_MAX_VALUE_MODE);
-        // 全局分配策略由 MetaService 统一管理：仅 arrange/local_first 会强制覆盖请求侧策略；
-        // 其余(未配置/random)记为 0 表示不强制，尊重请求侧策略(默认 flags=0 走 arrange 随机分散)。
-        std::string allocStrategyStr = GetString(ConfConstant::OCK_MMC_ALLOC_STRATEGY);
-        StringToUpper(allocStrategyStr);
-        if (allocStrategyStr == "LOCAL_FIRST") {
-            config.allocStrategy = ALLOC_LOCAL_FIRST;
-        } else if (allocStrategyStr == "ARRANGE") {
-            config.allocStrategy = ALLOC_ARRANGE;
-        } else {
-            config.allocStrategy = 0; // 未配置(random/默认)：不强制
-        }
-        config.asyncFlushIntervalMs = static_cast<uint32_t>(GetInt(ConfConstant::OCK_MMC_ASYNC_FLUSH_INTERVAL_MS));
-        config.asyncFlushBatchLimit = static_cast<uint32_t>(GetInt(ConfConstant::OCK_MMC_ASYNC_FLUSH_BATCH_LIMIT));
-        config.pendingWaitTimeoutMs = static_cast<uint64_t>(GetInt(ConfConstant::OCK_MMC_PENDING_WAIT_TIMEOUT_MS));
-        config.leaseTtlMs = static_cast<uint64_t>(GetInt(ConfConstant::OCK_MMC_META_LEASE_TTL_MS));
-        config.lruShardCount = static_cast<uint32_t>(GetInt(ConfConstant::OCK_MMC_META_LRU_SHARD_COUNT));
-        config.lruType = GetString(ConfConstant::OCK_MMC_META_LRU_TYPE) == "sharded_lru" ? MMC_META_LRU_TYPE_SHARDED_LRU
-                                                                                         : MMC_META_LRU_TYPE_LRU;
-        config.netPoolBase = static_cast<uint32_t>(GetInt(ConfConstant::OCK_MMC_META_NET_POOL_BASE));
-        config.worldSize = static_cast<uint32_t>(GetInt(ConfConstant::OKC_MMC_LOCAL_SERVICE_WORLD_SIZE));
-        config.evictYieldInterval = static_cast<uint32_t>(GetInt(ConfConstant::OKC_MMC_EVICT_YIELD_INTERVAL));
-        config.evictYieldDurationUs = static_cast<uint32_t>(GetInt(ConfConstant::OKC_MMC_EVICT_YIELD_DURATION_US));
-        config.logRotationFileSize = GetInt(ConfConstant::OCK_MMC_LOG_ROTATION_FILE_SIZE) * MB_NUM;
-        config.logRotationFileCount = GetInt(ConfConstant::OCK_MMC_LOG_ROTATION_FILE_COUNT);
-        std::string logOutputTargetStr = GetString(ConfConstant::OCK_MMC_LOG_OUTPUT_TARGET);
-        StringToUpper(logOutputTargetStr);
-        if (logOutputTargetStr == "SCREEN") {
-            config.logOutputTarget = LOG_OUTPUT_TARGET_SCREEN;
-        } else if (logOutputTargetStr == "BOTH") {
-            config.logOutputTarget = LOG_OUTPUT_TARGET_BOTH;
-        } else {
-            config.logOutputTarget = LOG_OUTPUT_TARGET_FILE;
-        }
-        config.metricsReportIntervalSeconds = GetUInt64(ConfConstant::OCK_MMC_METRICS_REPORT_INTERVAL_SECONDS);
-        config.evictCheckIntervalSeconds = GetUInt64(ConfConstant::OCK_MMC_EVICT_CHECK_INTERVAL_SECONDS);
-        GetAccTlsConfig(config.accTlsConfig);
-        GetConfigStoreTlsConfig(config.configStoreTlsConfig);
-        config.kvEvents.enable = GetBool(ConfConstant::OCK_MMC_KV_EVENTS_ENABLE);
-        config.kvEvents.transportType = static_cast<int32_t>(GetInt(ConfConstant::OCK_MMC_KV_EVENTS_TRANSPORT));
-        SafeCopy(GetString(ConfConstant::OCK_MMC_KV_EVENTS_ENDPOINT), config.kvEvents.endpoint, DISCOVERY_URL_SIZE);
-        SafeCopy(GetString(ConfConstant::OCK_MMC_KV_EVENTS_MODEL_NAME), config.kvEvents.modelName, KV_EVENT_FIELD_SIZE);
-        SafeCopy(GetString(ConfConstant::OCK_MMC_KV_EVENTS_TENANT_ID), config.kvEvents.tenantId, KV_EVENT_FIELD_SIZE);
-        config.kvEvents.blockSize = static_cast<uint32_t>(GetInt(ConfConstant::OCK_MMC_KV_EVENTS_BLOCK_SIZE));
-        config.kvEvents.queueCapacity = static_cast<uint32_t>(GetInt(ConfConstant::OCK_MMC_KV_EVENTS_QUEUE_CAPACITY));
-        config.kvEvents.hashAsInt = GetBool(ConfConstant::OCK_MMC_KV_EVENTS_HASH_AS_INT);
-        config.zmq.enableCurve = GetBool(ConfConstant::OCK_MMC_ZMQ_ENABLE_CURVE);
-        SafeCopy(GetString(ConfConstant::OCK_MMC_ZMQ_PUBLIC_KEY), config.zmq.publicKey, KV_EVENT_FIELD_SIZE);
-        SafeCopy(GetString(ConfConstant::OCK_MMC_ZMQ_SECRET_KEY), config.zmq.secretKey, KV_EVENT_FIELD_SIZE);
-        GetMetricsTlsConfig(config.metricsTlsConfig);
-    }
+private:
+    void ReadMetaCacheOptions(mmc_meta_service_config_t &config);
 };
 
 class ClientConfig final : public Configuration {
@@ -389,84 +335,7 @@ public:
         return GetString(ConfConstant::OKC_MMC_LOCAL_SERVICE_BM_IP_PORT);
     }
 
-    void GetLocalServiceConfig(mmc_local_service_config_t &config)
-    {
-        SafeCopy(GetString(ConfConstant::OCK_MMC_META_SERVICE_URL), config.discoveryURL, DISCOVERY_URL_SIZE);
-
-        config.worldSize = static_cast<uint32_t>(GetInt(ConfConstant::OKC_MMC_LOCAL_SERVICE_WORLD_SIZE));
-        SafeCopy(GetString(ConfConstant::OKC_MMC_LOCAL_SERVICE_BM_IP_PORT), config.bmIpPort, DISCOVERY_URL_SIZE);
-        SafeCopy(GetString(ConfConstant::OKC_MMC_LOCAL_SERVICE_BM_IP_PORT_DOMAIN), config.bmIpPortDomain,
-                 DISCOVERY_URL_SIZE);
-        SafeCopy(GetString(ConfConstant::OKC_MMC_LOCAL_SERVICE_BM_HCOM_URL), config.bmHcomUrl, DISCOVERY_URL_SIZE);
-        // backend_id 取值顺序与 role 完全一致：配置文件显式配了就用配置 > 否则环境变量 > 否则默认空
-        SafeCopy(GetString(ConfConstant::OKC_MMC_LOCAL_SERVICE_BACKEND_ID), config.backendId, DISCOVERY_URL_SIZE);
-        // node_label 与 backend_id 同构：这里只取配置值（默认空串），环境变量由
-        // MmcLocalServiceDefault::ResolveNodeLabel() 兜底，保证 config > env > 默认。
-        SafeCopy(GetString(ConfConstant::OKC_MMC_LOCAL_SERVICE_NODE_LABEL), config.nodeLabel, PROTOCOL_SIZE);
-        if (!IsConfigured(ConfConstant::OKC_MMC_LOCAL_SERVICE_BACKEND_ID.first)) {
-            const std::string envBackendId = SafeGetEnv("MMC_LOCAL_SERVICE_BACKEND_ID");
-            if (!envBackendId.empty()) {
-                SafeCopy(envBackendId, config.backendId, DISCOVERY_URL_SIZE);
-            }
-        }
-        config.createId = 0;
-        SafeCopy(GetString(ConfConstant::OKC_MMC_LOCAL_SERVICE_PROTOCOL), config.dataOpType, PROTOCOL_SIZE);
-        SafeCopy(GetString(ConfConstant::OCK_MMC_LOCAL_SERVICE_DEPLOYMENT_MODE), config.deploymentMode, PROTOCOL_SIZE);
-        config.localDRAMSize = GetUInt64(ConfConstant::OKC_MMC_LOCAL_SERVICE_DRAM_SIZE.first, GB_MEM_BYTES);
-        // 分离部署时一份配置文件同时服务“贡献内存的独立 LocalService”和“不贡献内存的推理进程内置
-        // LocalService”，只有 dram.size 需要按进程区分：文件里写本节点真实容量，推理进程用该环境变量覆盖为 0。
-        // 因此这里环境变量优先于配置文件，与 backend_id/role 的 config > env 顺序相反，属于有意为之。
-        // 未设置该变量时保持配置文件值，多文件部署方式行为不变。
-        const std::string envDramSize = SafeGetEnv("MMC_LOCAL_SERVICE_DRAM_SIZE");
-        if (!envDramSize.empty()) {
-            const uint64_t envDramSizeBytes = Configuration::ParseMemSize(envDramSize);
-            if (envDramSizeBytes == UINT64_MAX) {
-                MMC_LOG_ERROR("invalid MMC_LOCAL_SERVICE_DRAM_SIZE <"
-                              << envDramSize << ">, keep " << ConfConstant::OKC_MMC_LOCAL_SERVICE_DRAM_SIZE.first
-                              << " from config file");
-            } else {
-                MMC_LOG_INFO(ConfConstant::OKC_MMC_LOCAL_SERVICE_DRAM_SIZE.first
-                             << " is overridden by MMC_LOCAL_SERVICE_DRAM_SIZE, " << config.localDRAMSize << " -> "
-                             << envDramSizeBytes);
-                config.localDRAMSize = envDramSizeBytes;
-            }
-        }
-        config.localMaxDRAMSize =
-            GetUInt64(ConfConstant::OKC_MMC_LOCAL_SERVICE_MAX_DRAM_SIZE.first, DEFAULT_MAX_DRAM_SIZE);
-        config.localHBMSize = GetUInt64(ConfConstant::OKC_MMC_LOCAL_SERVICE_HBM_SIZE.first, 0);
-        config.localMaxHBMSize = GetUInt64(ConfConstant::OKC_MMC_LOCAL_SERVICE_MAX_HBM_SIZE.first, config.localHBMSize);
-        config.storageEnabled = GetBool(ConfConstant::OCK_MMC_LOCAL_SERVICE_STORAGE_ENABLED);
-        // 共用一份配置文件时，推理进程用 MMC_LOCAL_SERVICE_DRAM_SIZE=0 声明本进程不贡献内存，SSD 磁盘由
-        // 独立 LocalService 独占，该进程不应再初始化 UBSIO，因此这里直接把开关收敛为关闭。
-        // 仅对“环境变量显式覆盖为 0”生效：配置文件里写 dram.size=0 且开启 SSD 仍按非法配置报错。
-        if (!envDramSize.empty() && config.localDRAMSize == 0) {
-            if (config.storageEnabled) {
-                MMC_LOG_WARN("MMC_LOCAL_SERVICE_DRAM_SIZE=0 disables SSD pooling for this process, ignoring "
-                             << ConfConstant::OCK_MMC_LOCAL_SERVICE_STORAGE_ENABLED.first << "=true");
-            }
-            config.storageEnabled = false;
-        }
-        // role 取值顺序与 backend_id 完全一致：配置文件显式配了就用配置 > 否则环境变量 > 否则内置默认 writer
-        SafeCopy(GetString(ConfConstant::OCK_MMC_LOCAL_SERVICE_ROLE), config.role, PROTOCOL_SIZE);
-        if (!IsConfigured(ConfConstant::OCK_MMC_LOCAL_SERVICE_ROLE.first)) {
-            const std::string envNodeRole = SafeGetEnv("MMC_LOCAL_SERVICE_ROLE");
-            if (!envNodeRole.empty()) {
-                SafeCopy(envNodeRole, config.role, PROTOCOL_SIZE);
-            }
-        }
-        config.reserved = false;
-        if (GetBool(ConfConstant::OCK_MMC_LOCAL_SERVICE_DRAM_BEST_EFFORT)) {
-            config.flags |= SMEM_BM_FLAG_DRAM_BEST_EFFORT;
-        }
-        std::string logLevelStr = GetString(ConfConstant::OCK_MMC_LOG_LEVEL);
-        StringToUpper(logLevelStr);
-        config.logLevel = MmcOutLogger::Instance().GetLogLevel(logLevelStr);
-        GetAccTlsConfig(config.accTlsConfig);
-        GetHcomTlsConfig(config.hcomTlsConfig);
-        GetConfigStoreTlsConfig(config.configStoreTlsConfig);
-        config.dynamicConfigEnable = GetBool(ConfConstant::OCK_MMC_DYNAMIC_CONFIG_ENABLE);
-        config.dynamicConfigInterval = static_cast<uint32_t>(GetInt(ConfConstant::OCK_MMC_DYNAMIC_CONFIG_INTERVAL));
-    }
+    void GetLocalServiceConfig(mmc_local_service_config_t &config);
 
     void GetClientConfig(mmc_client_config_t &config)
     {
@@ -501,156 +370,14 @@ public:
 
     // hcom 的实际侦听端口 = ock.mmc.local_service.hcom_url 里的端口 + local_rank（rank ∈ [0, world_size-1]），
     // 由 memfabric 侧派生。基准端口过大只会在运行期才报错，这里在配置期提前拦截。
-    static Result ValidateHcomDerivedPort(const mmc_local_service_config_t &config)
-    {
-        constexpr const char *kScheme = "tcp://";
-        constexpr size_t kSchemeLen = 6;
-        constexpr uint32_t kMinPort = 1024;
-        constexpr uint32_t kMaxPort = 65535;
+    static Result ValidateHcomDerivedPort(const mmc_local_service_config_t &config);
 
-        const std::string url(config.bmHcomUrl);
-        if (url.empty() || url.compare(0, kSchemeLen, kScheme) != 0) {
-            // 非 tcp:// 形式（如 ubc://）由 memfabric 侧解析与校验，这里不做额外约束
-            return MMC_OK;
-        }
+    static uint64_t ResolveMemoryAlignment(bool standalone, const std::string &protocol);
+    static Result AlignAndValidateMemorySizes(mmc_local_service_config_t &config, uint64_t alignment);
+    static Result ValidateLocalServiceConfig(mmc_local_service_config_t &config);
 
-        const std::string hostPort = url.substr(kSchemeLen);
-        const size_t colonPos = hostPort.rfind(':');
-        if (colonPos == std::string::npos || colonPos + 1 >= hostPort.size()) {
-            MMC_LOG_ERROR("Invalid ock.mmc.local_service.hcom_url: " << url << ", host or port is missing");
-            return MMC_INVALID_PARAM;
-        }
-
-        uint32_t port = 0;
-        for (size_t i = colonPos + 1; i < hostPort.size(); ++i) {
-            const char c = hostPort[i];
-            if (c < '0' || c > '9') {
-                MMC_LOG_ERROR("Invalid ock.mmc.local_service.hcom_url: " << url << ", port must be numeric");
-                return MMC_INVALID_PARAM;
-            }
-            port = port * 10U + static_cast<uint32_t>(c - '0');
-            if (port > kMaxPort) {
-                break;
-            }
-        }
-        if (port < kMinPort || port > kMaxPort) {
-            MMC_LOG_ERROR("Invalid ock.mmc.local_service.hcom_url: " << url << ", port must be in [" << kMinPort << ", "
-                                                                     << kMaxPort << "]");
-            return MMC_INVALID_PARAM;
-        }
-
-        const uint32_t rankCount = (config.worldSize == 0U) ? 1U : config.worldSize;
-        if (rankCount - 1U > kMaxPort - port) {
-            MMC_LOG_ERROR("Invalid ock.mmc.local_service.hcom_url: base port "
-                          << port << " leaves no room for " << rankCount << " ranks; the maximum allowed base port is "
-                          << (kMaxPort - (rankCount - 1U)) << " (65535 - (world_size - 1))");
-            return MMC_INVALID_PARAM;
-        }
-        return MMC_OK;
-    }
-
-    static uint64_t ResolveMemoryAlignment(bool standalone, const std::string &protocol)
-    {
-        if (standalone) {
-            return DRAM_SIZE_ALIGNMENT;
-        }
-        constexpr uint64_t GB_SIZE_ALIGNMENT = 1073741824; // 1GB
-        if (protocol == "device_rdma" || protocol == "device_urma" || protocol == "device_sdma") {
-            return GB_SIZE_ALIGNMENT;
-        }
-        return DRAM_SIZE_ALIGNMENT;
-    }
-
-    static Result AlignAndValidateMemorySizes(mmc_local_service_config_t &config, uint64_t alignment)
-    {
-        constexpr uint64_t GB_SIZE_ALIGNMENT = 1073741824; // 1GB
-        auto align_up = [](uint64_t size, uint64_t align) {
-            if (size == 0)
-                return size;
-            return (size + align - 1) / align * align;
-        };
-
-        config.localDRAMSize = align_up(config.localDRAMSize, alignment);
-        config.localMaxDRAMSize = align_up(config.localMaxDRAMSize, alignment);
-        config.localHBMSize = align_up(config.localHBMSize, alignment);
-        config.localMaxHBMSize = align_up(config.localMaxHBMSize, alignment);
-
-        const char *alignLabel = (alignment == GB_SIZE_ALIGNMENT) ? "1GB" : "2MB";
-        if (config.localMaxDRAMSize > MAX_DRAM_SIZE) {
-            MMC_LOG_ERROR("After alignment " << alignLabel << ", ock.mmc.local_service.max.dram.size("
-                                             << config.localMaxDRAMSize << ") exceeds (" << MAX_DRAM_SIZE << ")");
-            return MMC_INVALID_PARAM;
-        }
-        if (config.localMaxDRAMSize < config.localDRAMSize) {
-            MMC_LOG_ERROR("ock.mmc.local_service.max.dram.size(" << config.localMaxDRAMSize
-                                                                 << ") is smaller than ock.mmc.local_service.dram.size("
-                                                                 << config.localDRAMSize << ")");
-            return MMC_INVALID_PARAM;
-        }
-        if (config.localHBMSize > MAX_HBM_SIZE) {
-            MMC_LOG_ERROR("After alignment " << alignLabel << ", ock.mmc.local_service.hbm.size(" << config.localHBMSize
-                                             << ") exceeds (" << MAX_HBM_SIZE << ")");
-            return MMC_INVALID_PARAM;
-        }
-        if (config.localMaxHBMSize > MAX_HBM_SIZE) {
-            MMC_LOG_ERROR("After alignment " << alignLabel << ", ock.mmc.local_service.max.hbm.size("
-                                             << config.localMaxHBMSize << ") exceeds (" << MAX_HBM_SIZE << ")");
-            return MMC_INVALID_PARAM;
-        }
-        if (config.localMaxHBMSize < config.localHBMSize) {
-            MMC_LOG_ERROR("ock.mmc.local_service.max.hbm.size(" << config.localMaxHBMSize
-                                                                << ") is smaller than ock.mmc.local_service.hbm.size("
-                                                                << config.localHBMSize << ");");
-            return MMC_INVALID_PARAM;
-        }
-
-        MMC_LOG_INFO("After alignment " << alignLabel << ", ock.mmc.local_service.dram.size is " << config.localDRAMSize
-                                        << ", ock.mmc.local_service.max.dram.size is " << config.localMaxDRAMSize);
-        MMC_LOG_INFO("After alignment " << alignLabel << ", ock.mmc.local_service.hbm.size is " << config.localHBMSize
-                                        << ", ock.mmc.local_service.max.hbm.size is " << config.localMaxHBMSize);
-        return MMC_OK;
-    }
-
-    static Result ValidateLocalServiceConfig(mmc_local_service_config_t &config)
-    {
-        MMC_RETURN_ERROR(ValidateHcomDerivedPort(config), "invalid hcom_url port configuration");
-
-        MMC_VALIDATE_RETURN(!config.storageEnabled || config.localDRAMSize > 0,
-                            "Conflicting configuration: ock.mmc.local_service.dram.size = 0 and "
-                            "ock.mmc.local_service.storage.enabled = true",
-                            MMC_INVALID_PARAM);
-
-        const bool standalone = std::string(config.deploymentMode) == "standalone";
-        const std::string protocol(config.dataOpType);
-        const uint64_t alignment = ResolveMemoryAlignment(standalone, protocol);
-
-        constexpr uint64_t GB_SIZE_ALIGNMENT = 1073741824; // 1GB
-        MMC_LOG_DEBUG("Before alignment " << (alignment == GB_SIZE_ALIGNMENT ? "1GB" : "2MB")
-                                          << ", ock.mmc.local_service.dram.size is " << config.localDRAMSize
-                                          << ", ock.mmc.local_service.max.dram.size is " << config.localMaxDRAMSize
-                                          << ", ock.mmc.local_service.hbm.size is " << config.localHBMSize
-                                          << ", ock.mmc.local_service.max.hbm.size is " << config.localMaxHBMSize);
-
-        MMC_RETURN_ERROR(AlignAndValidateMemorySizes(config, alignment),
-                         "Invalid local service memory size configuration");
-
-        if (MmcSmemBmHelper::ResolveSmemBmFlags(protocol, config.localDRAMSize, config.localHBMSize, config.flags,
-                                                standalone) != MMC_OK) {
-            MMC_LOG_ERROR("Invalid protocol and memory config, protocol is " << protocol << ", dramSize is "
-                                                                             << config.localDRAMSize << ", hbmSize is "
-                                                                             << config.localHBMSize);
-            return MMC_INVALID_PARAM;
-        }
-
-        MMC_VALIDATE_RETURN(ValidateTLSConfig(config.accTlsConfig) == MMC_OK, "Invalid acc_link TLS config",
-                            MMC_INVALID_PARAM);
-        MMC_VALIDATE_RETURN(ValidateTLSConfig(config.hcomTlsConfig) == MMC_OK, "Invalid hcom TLS config",
-                            MMC_INVALID_PARAM);
-        MMC_VALIDATE_RETURN(ValidateTLSConfig(config.configStoreTlsConfig) == MMC_OK, "Invalid config store TLS config",
-                            MMC_INVALID_PARAM);
-
-        return MMC_OK;
-    }
+private:
+    void ReadLocalMemoryOptions(mmc_local_service_config_t &config);
 };
 
 } // namespace mmc

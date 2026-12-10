@@ -43,6 +43,10 @@ public:
     Result Send(uint32_t peerId, const char *reqData, uint32_t reqDataLen, int32_t timeoutInSecond) override;
 
 private:
+    class InFlightGuard;
+
+    Result RegisterCallWaiter(NetWaitHandlerPtr &waiter, uint32_t &seqNo);
+
     static Result VerifyOptions(const NetEngineOptions &options);
     Result Initialize(const NetEngineOptions &options);
     void UnInitialize();

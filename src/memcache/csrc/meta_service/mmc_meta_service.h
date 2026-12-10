@@ -102,6 +102,16 @@ public:
     void PrepareBatchAllocationOptions(std::vector<AllocOptions> &options, uint32_t callerRank);
 
 private:
+    Result LoadRankBackup(uint32_t rank, const StorageOptions &storageOptions,
+                          std::vector<std::pair<std::string, MmcMemBlobDesc>> &blobList);
+
+    Result ApplyStartupOptions(const mmc_meta_service_config_t &options);
+    Result StartMetaManager();
+    Result StartBackupManager();
+    Result StartConfigStore();
+    void StartPeriodicEviction();
+    void ActivateRegisteredRank(uint32_t rank, const std::vector<uint16_t> &mediaTypes, size_t rebuildSize);
+
     struct SessionAffinityMediaTopology {
         std::vector<std::string> backendIds;
         std::vector<std::vector<uint32_t>> ranks;

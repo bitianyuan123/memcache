@@ -503,6 +503,12 @@ public:
             return false;
         }
 
+        return ValidatePort(value, hostPort, colonPos);
+    }
+
+private:
+    bool ValidatePort(const std::string &value, const std::string &hostPort, size_t colonPos)
+    {
         uint32_t port = 0;
         size_t digitCount = 0;
         for (size_t i = colonPos + 1; i < hostPort.size(); ++i) {
@@ -527,8 +533,6 @@ public:
         }
         return true;
     }
-
-private:
     uint32_t mMinPort = kDefaultMinPort;
     uint32_t mMaxPort = kDefaultMaxPort;
     bool mAllowEmpty = true;

@@ -185,6 +185,27 @@ private:
     explicit MmcClientDefault(const MmcClientDefault &) = delete;
     MmcClientDefault &operator=(const MmcClientDefault &) = delete;
 
+    Result StartMetaClient(const mmc_client_config_t &config);
+    bool UpdateChunkConfig(const mmc_client_config_t &config, uint32_t fieldMask);
+    Result WriteReplicas(const AllocRequest &request, const AllocResponse &response, const MmcBufferArray &bufArr,
+                         BatchUpdateRequest &updateRequest);
+    void UpdateLocalLeases(const BatchUpdateLeaseRequest &request, const BatchUpdateLeaseResponse &response,
+                           std::vector<int> &results);
+    void PrepareWriteFinish(const std::vector<std::string> &keys, const std::vector<int32_t> &writeResults,
+                            BatchUpdateRequest &updateRequest, std::vector<size_t> &sentIdx);
+
+    Result FetchBatchGetMetadata(const std::vector<std::string> &keys, const MmcBufferArray &firstBuffer,
+                                 uint64_t operateId, BatchAllocResponse &response);
+    Result CheckBatchGetResponse(size_t keyCount, const BatchAllocResponse &response) const;
+    Result CheckReadTarget(const std::string &key, const MmcBufferArray &buffer, const BatchAllocResponse &response,
+                           size_t index) const;
+    bool ShouldAggregateMore(const BatchCopyDesc &desc, size_t index, size_t keyCount) const;
+    void ReadBatchBlobs(const std::vector<std::string> &keys, const std::vector<MmcBufferArray> &bufArrs,
+                        const BatchAllocResponse &response, std::vector<int> &batchResult);
+    bool CheckBatchReadDeadlines(const std::vector<std::string> &keys,
+                                 const std::vector<uint64_t> &localLeaseDeadlinesMs, uint64_t operateId,
+                                 std::vector<int> &batchResult) const;
+
     inline uint32_t RankId(const affinity_policy &policy);
     Result PrepareAllocOpt(const uint64_t blobSize, const mmc_put_options &options, uint32_t flags,
                            AllocOptions &allocOpt, size_t keyIndex = 0);

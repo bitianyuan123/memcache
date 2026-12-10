@@ -134,13 +134,30 @@ private:
         std::chrono::steady_clock::time_point nextRun;
     };
 
+    void CollectDueTasks(std::vector<TaskEntry> &dueTasks, std::chrono::steady_clock::time_point &nextWake)
+    {
+        const auto current = std::chrono::steady_clock::now();
+        for (auto &entry : tasks_) {
+            if (entry.nextRun <= current) {
+                dueTasks.push_back(entry);
+                auto roundsBehind = static_cast<int64_t>((current - entry.nextRun) / entry.interval) + 1;
+                if (roundsBehind < 1) {
+                    roundsBehind = 1;
+                }
+                entry.nextRun += entry.interval * roundsBehind;
+            }
+            if (entry.nextRun < nextWake) {
+                nextWake = entry.nextRun;
+            }
+        }
+    }
+
     void Run()
     {
         MMC_LOG_INFO("Periodic task scheduler worker entered");
         while (!stop_.load()) {
             std::vector<TaskEntry> dueTasks;
             auto nextWake = std::chrono::steady_clock::time_point::max();
-            const auto now = std::chrono::steady_clock::now();
 
             {
                 std::unique_lock<std::mutex> lock(mutex_);
@@ -149,20 +166,7 @@ private:
                     continue;
                 }
 
-                const auto current = std::chrono::steady_clock::now();
-                for (auto &entry : tasks_) {
-                    if (entry.nextRun <= current) {
-                        dueTasks.push_back(entry);
-                        auto roundsBehind = static_cast<int64_t>((current - entry.nextRun) / entry.interval) + 1;
-                        if (roundsBehind < 1) {
-                            roundsBehind = 1;
-                        }
-                        entry.nextRun += entry.interval * roundsBehind;
-                    }
-                    if (entry.nextRun < nextWake) {
-                        nextWake = entry.nextRun;
-                    }
-                }
+                CollectDueTasks(dueTasks, nextWake);
 
                 if (dueTasks.empty()) {
                     cv_.wait_until(lock, nextWake);

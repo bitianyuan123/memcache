@@ -30,25 +30,30 @@ constexpr int K_ZMQ_IPV6_ENABLED = 1;
 constexpr size_t K_CURVE_KEY_BIN_SIZE = 32;
 constexpr size_t K_CURVE_KEY_Z85_LEN = 40;
 
-void ApplyCurveServer(void *socket, const KvEventConfig &config)
+bool ValidateCurveServerKeys(const KvEventConfig &config)
 {
-    if (!config.curveEnable) {
-        return;
-    }
     if (config.curveServerPublicKey.empty() || config.curveServerSecretKey.empty()) {
         MMC_LOG_ERROR("kv_events: curve_enable=true but server key is missing, FALLBACK TO PLAINTEXT");
-        return;
+        return false;
     }
     if (config.curveServerPublicKey.size() != K_CURVE_KEY_Z85_LEN ||
         config.curveServerSecretKey.size() != K_CURVE_KEY_Z85_LEN) {
         MMC_LOG_ERROR("kv_events: curve key length must be " << K_CURVE_KEY_Z85_LEN
                                                              << " Z85 chars, FALLBACK TO PLAINTEXT");
-        return;
+        return false;
     }
     uint8_t dummy[K_CURVE_KEY_BIN_SIZE] = {0};
     if (zmq_z85_decode(dummy, config.curveServerPublicKey.c_str()) == nullptr ||
         zmq_z85_decode(dummy, config.curveServerSecretKey.c_str()) == nullptr) {
         MMC_LOG_ERROR("kv_events: invalid CURVE key, FALLBACK TO PLAINTEXT");
+        return false;
+    }
+    return true;
+}
+
+void ApplyCurveServer(void *socket, const KvEventConfig &config)
+{
+    if (!config.curveEnable || !ValidateCurveServerKeys(config)) {
         return;
     }
     int on = 1;

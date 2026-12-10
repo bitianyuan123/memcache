@@ -47,6 +47,38 @@ void MMCMetaBackUpMgrDefault::BackupThreadFunc()
     }
 }
 
+void MMCMetaBackUpMgrDefault::TakePendingBackups(std::map<uint32_t, std::vector<MetaBackUpOperate>> &rankGroups)
+{
+    std::lock_guard<std::mutex> lg(backupThreadLock_);
+    const size_t batchLimit = asyncFlushBatchLimit_;
+    for (auto it = backupListsByRank_.begin(); it != backupListsByRank_.end();) {
+        const uint32_t rank = it->first;
+        if (drainingRanks_.count(rank) != 0) {
+            backupPendingCount_ -= it->second.size();
+            it = backupListsByRank_.erase(it);
+            continue;
+        }
+        auto &group = rankGroups[rank];
+        auto &pending = it->second;
+        while (!pending.empty() && group.size() < batchLimit) {
+            group.push_back(std::move(pending.front()));
+            pending.pop_front();
+            --backupPendingCount_;
+        }
+        if (pending.empty()) {
+            it = backupListsByRank_.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    for (const auto &[rank, entries] : rankGroups) {
+        if (!entries.empty()) {
+            // 表示该 rank 有一批备份正在执行
+            ++inFlightBackups_[rank];
+        }
+    }
+}
+
 void MMCMetaBackUpMgrDefault::SendBackup2Local()
 {
     if (metaNetServer_ == nullptr) {
@@ -54,38 +86,8 @@ void MMCMetaBackUpMgrDefault::SendBackup2Local()
         return;
     }
 
-    // 锁内 splice 移出全部（O(1)），锁外按 rank 分组
     std::map<uint32_t, std::vector<MetaBackUpOperate>> rankGroups;
-    {
-        std::lock_guard<std::mutex> lg(backupThreadLock_);
-        const size_t batchLimit = asyncFlushBatchLimit_;
-        for (auto it = backupListsByRank_.begin(); it != backupListsByRank_.end();) {
-            const uint32_t rank = it->first;
-            if (drainingRanks_.count(rank) != 0) {
-                backupPendingCount_ -= it->second.size();
-                it = backupListsByRank_.erase(it);
-                continue;
-            }
-            auto &group = rankGroups[rank];
-            auto &pending = it->second;
-            while (!pending.empty() && group.size() < batchLimit) {
-                group.push_back(std::move(pending.front()));
-                pending.pop_front();
-                --backupPendingCount_;
-            }
-            if (pending.empty()) {
-                it = backupListsByRank_.erase(it);
-            } else {
-                ++it;
-            }
-        }
-        for (const auto &[rank, entries] : rankGroups) {
-            if (!entries.empty()) {
-                // 表示该 rank 有一批备份正在执行
-                ++inFlightBackups_[rank];
-            }
-        }
-    }
+    TakePendingBackups(rankGroups);
 
     if (rankGroups.empty()) {
         return;
@@ -114,6 +116,98 @@ void MMCMetaBackUpMgrDefault::SendBackup2Local()
     }
 }
 
+void MMCMetaBackUpMgrDefault::CompleteBackup(uint32_t rank, const MetaReplicateRequest &request,
+                                             const Response &response)
+{
+    if (!onAsyncFlushComplete_) {
+        return;
+    }
+
+    if (response.keyResults_.size() != request.ops_.size()) {
+        MMC_LOG_ERROR("keyResults size mismatch, response=" << response.keyResults_.size()
+                                                            << ", request=" << request.ops_.size());
+        return;
+    }
+
+    std::vector<std::pair<std::string, MmcMemBlobDesc>> flushedBlobs;
+    for (size_t i = 0; i < response.keyResults_.size(); ++i) {
+        if (request.ops_[i] == META_BACKUP_ADD) {
+            CollectFlushedBlob(rank, request, i, response.keyResults_[i], flushedBlobs);
+        } else if (response.keyResults_[i] != MMC_OK) {
+            MMC_LOG_WARN("backup op failed, op=" << request.ops_[i] << ", key=" << request.keys_[i]
+                                                 << ", ret=" << response.keyResults_[i]);
+        }
+    }
+    if (!flushedBlobs.empty()) {
+        onAsyncFlushComplete_(rank, flushedBlobs);
+    }
+}
+
+void MMCMetaBackUpMgrDefault::CollectFlushedBlob(uint32_t rank, const MetaReplicateRequest &request, size_t i,
+                                                 Result result,
+                                                 std::vector<std::pair<std::string, MmcMemBlobDesc>> &flushedBlobs)
+{
+    // 只有 DRAM ADD 发往可用源 rank 时才会由 LocalService 读取 GVA 并写入 UBSIO；
+    // 其他 ADD 即使返回成功也只是普通元数据备份，不能误报为异步刷盘成功。
+    const bool isFlush =
+        request.blobs_[i].mediaType_ == MEDIA_DRAM && isSsdAvailableFunc_ != nullptr && isSsdAvailableFunc_(rank);
+    if (!isFlush) {
+        if (result != MMC_OK) {
+            MMC_LOG_WARN("backup add failed for key=" << request.keys_[i] << ", ret=" << result);
+        }
+        return;
+    }
+    if (result == MMC_OK) {
+        MmcMemBlobDesc ssdDesc = request.blobs_[i];
+        ssdDesc.mediaType_ = MEDIA_SSD;
+        ssdDesc.gva_ = 0;
+        ssdDesc.allocSize_ = 0; // SSD 副本不走 allocator 释放，无切块语义
+        flushedBlobs.emplace_back(request.keys_[i], ssdDesc);
+    } else {
+        MMC_LOG_WARN("async flush failed for key=" << request.keys_[i] << ", ret=" << result);
+    }
+}
+
+bool MMCMetaBackUpMgrDefault::AcquireBackupSession(const MetaBackUpOperate &entry, std::string &sessionId,
+                                                   std::vector<BackupReadLease> &leases)
+{
+    if (entry.op_ == META_BACKUP_ADD && entry.desc_.mediaType_ == MEDIA_DRAM) {
+        BackupReadLease lease;
+        if (!acquireReadLease_ || !releaseReadLease_ || acquireReadLease_(entry.key_, entry.desc_, lease) != MMC_OK) {
+            MMC_LOG_DEBUG("Skip backup without a DRAM read lease, key=" << entry.key_ << ", blob=" << entry.desc_);
+            return false;
+        }
+        sessionId = lease.object->SessionId();
+        leases.push_back(std::move(lease));
+    }
+    const bool metadataOnlyAdd =
+        entry.op_ == META_BACKUP_ADD_REWARM || (entry.op_ == META_BACKUP_ADD && entry.desc_.mediaType_ != MEDIA_DRAM);
+    if (metadataOnlyAdd && getSessionId_) {
+        sessionId = getSessionId_(entry.key_, entry.desc_);
+    }
+    return true;
+}
+
+void MMCMetaBackUpMgrDefault::BuildBackupRequest(std::vector<MetaBackUpOperate> &entries, MetaReplicateRequest &request,
+                                                 std::vector<BackupReadLease> &leases)
+{
+    leases.reserve(entries.size());
+    request.sessionIds_.reserve(entries.size());
+    request.ops_.reserve(entries.size());
+    request.keys_.reserve(entries.size());
+    request.blobs_.reserve(entries.size());
+    for (auto &e : entries) {
+        std::string sessionId;
+        if (!AcquireBackupSession(e, sessionId, leases)) {
+            continue;
+        }
+        request.sessionIds_.push_back(std::move(sessionId));
+        request.ops_.push_back(e.op_);
+        request.keys_.push_back(std::move(e.key_));
+        request.blobs_.push_back(e.desc_);
+    }
+}
+
 void MMCMetaBackUpMgrDefault::SendBackupForRank(uint32_t rank, std::vector<MetaBackUpOperate> &entries)
 {
     struct BackupCompletion {
@@ -127,32 +221,7 @@ void MMCMetaBackUpMgrDefault::SendBackupForRank(uint32_t rank, std::vector<MetaB
 
     MetaReplicateRequest request;
     std::vector<BackupReadLease> leases;
-    leases.reserve(entries.size());
-    request.sessionIds_.reserve(entries.size());
-    request.ops_.reserve(entries.size());
-    request.keys_.reserve(entries.size());
-    request.blobs_.reserve(entries.size());
-    for (auto &e : entries) {
-        std::string sessionId;
-        if (e.op_ == META_BACKUP_ADD && e.desc_.mediaType_ == MEDIA_DRAM) {
-            BackupReadLease lease;
-            if (!acquireReadLease_ || !releaseReadLease_ || acquireReadLease_(e.key_, e.desc_, lease) != MMC_OK) {
-                MMC_LOG_DEBUG("Skip backup without a DRAM read lease, key=" << e.key_ << ", blob=" << e.desc_);
-                continue;
-            }
-            sessionId = lease.object->SessionId();
-            leases.push_back(std::move(lease));
-        }
-        const bool metadataOnlyAdd =
-            e.op_ == META_BACKUP_ADD_REWARM || (e.op_ == META_BACKUP_ADD && e.desc_.mediaType_ != MEDIA_DRAM);
-        if (metadataOnlyAdd && getSessionId_) {
-            sessionId = getSessionId_(e.key_, e.desc_);
-        }
-        request.sessionIds_.push_back(std::move(sessionId));
-        request.ops_.push_back(e.op_);
-        request.keys_.push_back(std::move(e.key_));
-        request.blobs_.push_back(e.desc_);
-    }
+    BuildBackupRequest(entries, request, leases);
 
     if (request.ops_.empty()) {
         return;
@@ -173,47 +242,7 @@ void MMCMetaBackUpMgrDefault::SendBackupForRank(uint32_t rank, std::vector<MetaB
         return;
     }
 
-    if (!onAsyncFlushComplete_) {
-        return;
-    }
-
-    if (response.keyResults_.size() != request.ops_.size()) {
-        MMC_LOG_ERROR("keyResults size mismatch, response=" << response.keyResults_.size()
-                                                            << ", request=" << request.ops_.size());
-        return;
-    }
-
-    std::vector<std::pair<std::string, MmcMemBlobDesc>> flushedBlobs;
-    for (size_t i = 0; i < response.keyResults_.size(); ++i) {
-        if (request.ops_[i] == META_BACKUP_ADD) {
-            // 只有 DRAM ADD 发往可用源 rank 时才会由 LocalService 读取 GVA 并写入 UBSIO；
-            // 其他 ADD 即使返回成功也只是普通元数据备份，不能误报为异步刷盘成功。
-            const bool isFlush = request.blobs_[i].mediaType_ == MEDIA_DRAM && isSsdAvailableFunc_ != nullptr &&
-                                 isSsdAvailableFunc_(rank);
-            if (!isFlush) {
-                if (response.keyResults_[i] != MMC_OK) {
-                    MMC_LOG_WARN("backup add failed for key=" << request.keys_[i]
-                                                              << ", ret=" << response.keyResults_[i]);
-                }
-                continue;
-            }
-            if (response.keyResults_[i] == MMC_OK) {
-                MmcMemBlobDesc ssdDesc = request.blobs_[i];
-                ssdDesc.mediaType_ = MEDIA_SSD;
-                ssdDesc.gva_ = 0;
-                ssdDesc.allocSize_ = 0; // SSD 副本不走 allocator 释放，无切块语义
-                flushedBlobs.emplace_back(request.keys_[i], ssdDesc);
-            } else {
-                MMC_LOG_WARN("async flush failed for key=" << request.keys_[i] << ", ret=" << response.keyResults_[i]);
-            }
-        } else if (response.keyResults_[i] != MMC_OK) {
-            MMC_LOG_WARN("backup op failed, op=" << request.ops_[i] << ", key=" << request.keys_[i]
-                                                 << ", ret=" << response.keyResults_[i]);
-        }
-    }
-    if (!flushedBlobs.empty()) {
-        onAsyncFlushComplete_(rank, flushedBlobs);
-    }
+    CompleteBackup(rank, request, response);
 }
 
 void MMCMetaBackUpMgrDefault::FinishBackupForRank(uint32_t rank)

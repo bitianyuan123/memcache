@@ -626,6 +626,66 @@ bool MmcacheStore::IsInHybmDeviceRange(uint64_t va)
     return (va >= MMC_DEVICE_VA_START) && (va < (MMC_DEVICE_VA_START + MMC_DEVICE_VA_SIZE));
 }
 
+Result MmcacheStore::ResolveLayerMedia(int32_t direct, const std::vector<void *> *buffers, uint32_t &type)
+{
+    if (direct == SMEMB_COPY_AUTO) {
+        MMC_ASSERT_LOG_AND_RETURN(buffers != nullptr && !buffers->empty(),
+                                  "Cannot infer memory type from empty buffers.", MMC_INVALID_PARAM);
+        type = IsInHybmDeviceRange(reinterpret_cast<uint64_t>(buffers->front())) ? MEDIA_HBM : MEDIA_DRAM;
+    } else {
+        type = (direct == SMEMB_COPY_L2G || direct == SMEMB_COPY_G2L) ? MEDIA_HBM : MEDIA_DRAM;
+    }
+    return MMC_OK;
+}
+
+static bool ValidStoreKey(const std::string &key)
+{
+    if (key.length() == 0 || key.length() > MAX_KEY_LEN) {
+        MMC_LOG_ERROR("Invalid param, key's len (" << key.length() << ") is not between 1 and " << MAX_KEY_LEN);
+        return false;
+    }
+    return true;
+}
+
+static bool ValidLayerShape(const std::string &key, size_t layerNum, size_t sizeCount)
+{
+    if (!ValidStoreKey(key)) {
+        return false;
+    }
+    if (layerNum == 0 || layerNum > MAX_LAYER_NUM) {
+        MMC_LOG_ERROR("Layer number is 0 or exceeds the limit of " << MAX_LAYER_NUM << ", layerNum=" << layerNum);
+        return false;
+    }
+
+    if (sizeCount != layerNum) {
+        MMC_LOG_ERROR("Unmatched number of layers:" << layerNum << " and sizes:" << sizeCount);
+        return false;
+    }
+    return true;
+}
+
+bool MmcacheStore::ValidLayerBatch(const std::vector<std::string> &keys,
+                                   const std::vector<std::vector<void *>> &buffers,
+                                   const std::vector<std::vector<size_t>> &sizes)
+{
+    if (keys.size() != buffers.size() || keys.size() != sizes.size()) {
+        MMC_LOG_ERROR("Input vector sizes mismatch: keys=" << keys.size() << ", buffers=" << buffers.size()
+                                                           << ", sizes=" << sizes.size());
+        return false;
+    }
+    for (const auto &key : keys) {
+        if (!ValidStoreKey(key)) {
+            return false;
+        }
+    }
+    auto res = CheckInput(keys.size(), buffers, sizes);
+    if (res != MMC_OK) {
+        MMC_LOG_ERROR("Failed to check if all layers are 2D, ret=" << res);
+        return false;
+    }
+    return true;
+}
+
 int MmcacheStore::PutFromLayers(const std::string &key, const std::vector<void *> &buffers,
                                 const std::vector<size_t> &sizes, const int32_t direct,
                                 const ReplicateConfig &replicateConfig)
@@ -639,30 +699,9 @@ int MmcacheStore::PutFromLayers(const std::string &key, const std::vector<void *
         return MMC_INVALID_PARAM;
     }
 
-    uint32_t type = MEDIA_DRAM;
-    if (direct == SMEMB_COPY_L2G) {
-        type = MEDIA_HBM;
-    } else if (direct == SMEMB_COPY_H2G) {
-        type = MEDIA_DRAM;
-    } else if (direct == SMEMB_COPY_AUTO) {
-        MMC_ASSERT_LOG_AND_RETURN(!buffers.empty(), "buffers is empty", MMC_INVALID_PARAM);
-        uint64_t va = reinterpret_cast<uint64_t>(buffers[0]);
-        type = IsInHybmDeviceRange(va) ? MEDIA_HBM : MEDIA_DRAM;
-    }
-
-    if (key.length() == 0 || key.length() > MAX_KEY_LEN) {
-        MMC_LOG_ERROR("Invalid param, key's len (" << key.length() << ") is not between 1 and " << MAX_KEY_LEN);
-        return MMC_INVALID_PARAM;
-    }
-
-    auto layerNum = buffers.size();
-    if (layerNum == 0 || layerNum > MAX_LAYER_NUM) {
-        MMC_LOG_ERROR("Layer number is 0 or exceeds the limit of " << MAX_LAYER_NUM << ", layerNum=" << layerNum);
-        return MMC_INVALID_PARAM;
-    }
-
-    if (sizes.size() != layerNum) {
-        MMC_LOG_ERROR("Unmatched number of layers:" << layerNum << " and sizes:" << sizes.size());
+    uint32_t type;
+    const size_t layerNum = buffers.size();
+    if (ResolveLayerMedia(direct, &buffers, type) != MMC_OK || !ValidLayerShape(key, layerNum, sizes.size())) {
         return MMC_INVALID_PARAM;
     }
 
@@ -710,34 +749,9 @@ std::vector<int> MmcacheStore::BatchPutFromLayers(const std::vector<std::string>
         return results;
     }
 
-    uint32_t type = MEDIA_DRAM;
-    if (direct == SMEMB_COPY_AUTO) {
-        if (buffers.empty() || buffers[0].empty()) {
-            MMC_LOG_ERROR("Buffers is empty, can't auto detect media type");
-            return results;
-        }
-        uint64_t va = reinterpret_cast<uint64_t>(buffers[0][0]);
-        type = IsInHybmDeviceRange(va) ? MEDIA_HBM : MEDIA_DRAM;
-    } else {
-        type = (direct == SMEMB_COPY_L2G ? MEDIA_HBM : MEDIA_DRAM);
-    }
-
-    if (batchSize != buffers.size() || batchSize != sizes.size()) {
-        MMC_LOG_ERROR("Input vector sizes mismatch: keys=" << keys.size() << ", buffers=" << buffers.size()
-                                                           << ", sizes=" << sizes.size());
-        return results;
-    }
-
-    for (const std::string &key : keys) {
-        if (key.length() == 0 || key.length() > MAX_KEY_LEN) {
-            MMC_LOG_ERROR("Invalid param, key's len (" << key.length() << ") is not between 1 and " << MAX_KEY_LEN);
-            return results;
-        }
-    }
-
-    auto res = CheckInput(batchSize, buffers, sizes);
-    if (res != MMC_OK) {
-        MMC_LOG_ERROR("Failed to check if all layers are 2D, ret=" << res);
+    uint32_t type;
+    const auto *firstRow = buffers.empty() ? nullptr : &buffers.front();
+    if (ResolveLayerMedia(direct, firstRow, type) != MMC_OK || !ValidLayerBatch(keys, buffers, sizes)) {
         return results;
     }
 
@@ -774,30 +788,9 @@ int MmcacheStore::GetIntoLayers(const std::string &key, const std::vector<void *
     MMC_ASSERT_LOG_AND_RETURN(MmcClientDefault::GetInstance() != nullptr, "MmcClientDefault::GetInstance() is nullptr",
                               MMC_INVALID_PARAM);
 
-    uint32_t type = MEDIA_DRAM;
-    if (direct == SMEMB_COPY_G2L) {
-        type = MEDIA_HBM;
-    } else if (direct == SMEMB_COPY_G2H) {
-        type = MEDIA_DRAM;
-    } else if (direct == SMEMB_COPY_AUTO) {
-        MMC_ASSERT_LOG_AND_RETURN(!buffers.empty(), "buffers is empty", MMC_INVALID_PARAM);
-        uint64_t va = reinterpret_cast<uint64_t>(buffers[0]);
-        type = IsInHybmDeviceRange(va) ? MEDIA_HBM : MEDIA_DRAM;
-    }
-
-    if (key.length() == 0 || key.length() > MAX_KEY_LEN) {
-        MMC_LOG_ERROR("Invalid param, key's len (" << key.length() << ") is not between 1 and " << MAX_KEY_LEN);
-        return MMC_INVALID_PARAM;
-    }
-
-    auto layerNum = buffers.size();
-    if (layerNum == 0 || layerNum > MAX_LAYER_NUM) {
-        MMC_LOG_ERROR("Layer number is 0 or exceeds the limit of " << MAX_LAYER_NUM << ", layerNum=" << layerNum);
-        return MMC_INVALID_PARAM;
-    }
-
-    if (sizes.size() != layerNum) {
-        MMC_LOG_ERROR("Unmatched number of layers:" << layerNum << " and sizes:" << sizes.size());
+    uint32_t type;
+    const size_t layerNum = buffers.size();
+    if (ResolveLayerMedia(direct, &buffers, type) != MMC_OK || !ValidLayerShape(key, layerNum, sizes.size())) {
         return MMC_INVALID_PARAM;
     }
 
@@ -838,34 +831,9 @@ std::vector<int> MmcacheStore::BatchGetIntoLayers(const std::vector<std::string>
                                  " 1 (SMEMB_COPY_G2L) , 2 (SMEMB_COPY_G2H) and 9 (SMEMB_COPY_AUTO) is supported");
         return results;
     }
-    uint32_t type = MEDIA_DRAM;
-    if (direct == SMEMB_COPY_AUTO) {
-        if (buffers.empty() || buffers[0].empty()) {
-            MMC_LOG_ERROR("Buffers empty, cannot infer memory type for SMEMB_COPY_AUTO");
-            return results;
-        }
-        uint64_t va = reinterpret_cast<uint64_t>(buffers[0][0]);
-        type = IsInHybmDeviceRange(va) ? MEDIA_HBM : MEDIA_DRAM;
-    } else {
-        type = (direct == SMEMB_COPY_G2L ? MEDIA_HBM : MEDIA_DRAM);
-    }
-
-    if (batchSize != buffers.size() || batchSize != sizes.size()) {
-        MMC_LOG_ERROR("Input vector sizes mismatch: keys=" << keys.size() << ", buffers=" << buffers.size()
-                                                           << ", sizes=" << sizes.size());
-        return results;
-    }
-
-    for (const std::string &key : keys) {
-        if (key.length() == 0 || key.length() > MAX_KEY_LEN) {
-            MMC_LOG_ERROR("Invalid param, key's len (" << key.length() << ") is not between 1 and " << MAX_KEY_LEN);
-            return results;
-        }
-    }
-
-    auto res = CheckInput(batchSize, buffers, sizes);
-    if (res != MMC_OK) {
-        MMC_LOG_ERROR("Failed to check if all layers are 2D, ret=" << res);
+    uint32_t type;
+    const auto *firstRow = buffers.empty() ? nullptr : &buffers.front();
+    if (ResolveLayerMedia(direct, firstRow, type) != MMC_OK || !ValidLayerBatch(keys, buffers, sizes)) {
         return results;
     }
 
@@ -1030,6 +998,12 @@ mmc_buffer MmcacheStore::Get(const std::string &key)
     return buffer;
 }
 
+static void FreeGetBuffer(mmc_buffer &buffer)
+{
+    delete[] reinterpret_cast<char *>(buffer.addr);
+    buffer = {0, 0, 0, 0};
+}
+
 std::vector<mmc_buffer> MmcacheStore::GetBatch(const std::vector<std::string> &keys)
 {
     size_t count = keys.size();
@@ -1054,10 +1028,7 @@ std::vector<mmc_buffer> MmcacheStore::GetBatch(const std::vector<std::string> &k
         if (dataPtr == nullptr) {
             // Release the newly allocated memory and set the addr of buffers to 0.
             for (size_t j = 0; j < i; ++j) {
-                auto tmpPtr = reinterpret_cast<char *>(buffers[j].addr);
-                delete[] tmpPtr;
-                buffers[j].addr = 0;
-                buffers[j].len = 0;
+                FreeGetBuffer(buffers[j]);
             }
             MMC_LOG_ERROR("Failed to allocate dynamic memory for key: " << keys[i].c_str());
             return {};
@@ -1074,20 +1045,14 @@ std::vector<mmc_buffer> MmcacheStore::GetBatch(const std::vector<std::string> &k
     auto ret = mmcc_batch_get(keyArray.data(), static_cast<uint32_t>(count), buffers.data(), 0, results.data());
     TP_TRACE_END(TP_MMC_PY_BATCH_GET, ret);
     if (ret != MMC_OK) {
-        for (size_t i = 0; i < count; ++i) {
-            auto tmpPtr = reinterpret_cast<char *>(buffers[i].addr);
-            delete[] tmpPtr;
-            buffers[i] = {0, 0, 0, 0};
-        }
+        std::for_each(buffers.begin(), buffers.end(), FreeGetBuffer);
         MMC_LOG_ERROR("mmcc_batch_get failed, ret=" << ret);
         return {};
     }
     // 4. zero out buffers for individually failed keys
     for (size_t i = 0; i < count; ++i) {
         if (results[i] != MMC_OK) {
-            auto tmpPtr = reinterpret_cast<char *>(buffers[i].addr);
-            delete[] tmpPtr;
-            buffers[i] = {0, 0, 0, 0};
+            FreeGetBuffer(buffers[i]);
         }
     }
     return buffers;
@@ -1139,8 +1104,7 @@ std::vector<uintptr_t> MmcacheStore::BatchMalloc(const std::vector<std::string> 
     }
 
     for (const std::string &key : keys) {
-        if (key.length() == 0 || key.length() > MAX_KEY_LEN) {
-            MMC_LOG_ERROR("Invalid param, key's len (" << key.length() << ") is not between 1 and " << MAX_KEY_LEN);
+        if (!ValidStoreKey(key)) {
             return gvas;
         }
     }

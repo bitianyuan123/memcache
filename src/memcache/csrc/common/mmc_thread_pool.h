@@ -98,25 +98,7 @@ public:
         }
 
         for (size_t i = 0; i < numThreads; ++i) {
-            workers.emplace_back([this, bindCpu] {
-                if (bindCpu) {
-                    TrySetThreadAffinityAndPriority();
-                }
-                while (true) {
-                    std::function<void()> task;
-                    {
-                        std::unique_lock<std::mutex> lock(queueMutex);
-                        queueCondition.wait(lock, [this] { return stop || !taskQueue.empty(); });
-                        if (stop && taskQueue.empty()) {
-                            break;
-                        }
-                        task = std::move(taskQueue.front());
-                        taskQueue.pop();
-                    }
-                    task();
-                }
-                MMC_LOG_DEBUG("worker thread :" << std::this_thread::get_id() << " exit");
-            });
+            workers.emplace_back([this, bindCpu] { RunWorker(bindCpu); });
 
             std::string threadName = mmcPoolName + std::to_string(i);
             int ret = pthread_setname_np(workers.back().native_handle(), threadName.c_str());
@@ -174,6 +156,27 @@ public:
     MmcThreadPool &operator=(const MmcThreadPool &) = delete;
 
 private:
+    void RunWorker(bool bindCpu)
+    {
+        if (bindCpu) {
+            TrySetThreadAffinityAndPriority();
+        }
+        while (true) {
+            std::function<void()> task;
+            {
+                std::unique_lock<std::mutex> lock(queueMutex);
+                queueCondition.wait(lock, [this] { return stop || !taskQueue.empty(); });
+                if (stop && taskQueue.empty()) {
+                    break;
+                }
+                task = std::move(taskQueue.front());
+                taskQueue.pop();
+            }
+            task();
+        }
+        MMC_LOG_DEBUG("worker thread :" << std::this_thread::get_id() << " exit");
+    }
+
     std::vector<std::thread> workers;
     std::queue<std::function<void()>> taskQueue;
     std::mutex queueMutex;

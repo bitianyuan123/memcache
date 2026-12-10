@@ -54,6 +54,25 @@ public:
     MmcHttpServer &operator=(const MmcHttpServer &) = delete;
 
 private:
+    Result RemoveEvictedKeys(const std::vector<std::string> &keys, uint32_t flags, size_t &numEvicted,
+                             size_t &numMarked);
+    int32_t HandleGetMetadata(acc::AccHttpRequestContext &ctx);
+    int32_t HandlePutMetadata(acc::AccHttpRequestContext &ctx);
+    int32_t HandleDeleteMetadata(acc::AccHttpRequestContext &ctx);
+    int32_t HandleDeleteKey(acc::AccHttpRequestContext &ctx);
+    int32_t HandleDeleteAllKeys(acc::AccHttpRequestContext &ctx);
+    int32_t HandleGetAllKeys(acc::AccHttpRequestContext &ctx);
+    int32_t HandleQueryKey(acc::AccHttpRequestContext &ctx);
+    int32_t HandleBatchQueryKeys(acc::AccHttpRequestContext &ctx);
+    int32_t HandleEvict(acc::AccHttpRequestContext &ctx);
+    int32_t HandlePrefetch(acc::AccHttpRequestContext &ctx);
+    void RegisterCapacityEndpoints();
+    int32_t HandleQuerySegment(acc::AccHttpRequestContext &ctx);
+    int32_t HandleSubmitDrain(acc::AccHttpRequestContext &ctx);
+    int32_t HandleQueryDrain(acc::AccHttpRequestContext &ctx);
+    int32_t HandleCancelDrain(acc::AccHttpRequestContext &ctx);
+    void RegisterTraceMetricsEndpoints();
+
     void RegisterUrls();
     void RegisterHealthCheckEndpoint();
     void RegisterDataManagementEndpoints();

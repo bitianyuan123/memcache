@@ -43,6 +43,20 @@ bool MmcBlobAllocator::CanAlloc(uint64_t blobSize)
     return exists;
 }
 
+void MmcBlobAllocator::AddFreeRange(uint64_t offset, uint64_t size)
+{
+    addressTree_.emplace(offset, size);
+    sizeTree_.emplace(offset, size);
+}
+
+void MmcBlobAllocator::RecordMaxAlignedSize(uint64_t alignedSize)
+{
+    // CAS-max：只在创新高时写入，稳态零写入；并发下只增不减，不丢更新
+    uint64_t currentMax = maxAlignedSize_->load(std::memory_order_relaxed);
+    while (alignedSize > currentMax &&
+           !maxAlignedSize_->compare_exchange_weak(currentMax, alignedSize, std::memory_order_relaxed)) {}
+}
+
 MmcMemBlobPtr MmcBlobAllocator::Alloc(uint64_t blobSize)
 {
     if (!started_) {
@@ -82,14 +96,9 @@ MmcMemBlobPtr MmcBlobAllocator::Alloc(uint64_t blobSize)
     sizeTree_.erase(sizePos);
     addressTree_.erase(addrPos);
     if (targetSize > allocSize) {
-        SpaceRange left{targetOffset + allocSize, targetSize - allocSize};
-        addressTree_.emplace(left.offset_, left.size_);
-        sizeTree_.emplace(left);
+        AddFreeRange(targetOffset + allocSize, targetSize - allocSize);
     }
-    // CAS-max：只在创新高时写入，稳态零写入；并发下只增不减，不丢更新
-    uint64_t currentMax = maxAlignedSize_->load(std::memory_order_relaxed);
-    while (alignedSize > currentMax &&
-           !maxAlignedSize_->compare_exchange_weak(currentMax, alignedSize, std::memory_order_relaxed)) {}
+    RecordMaxAlignedSize(alignedSize);
     allocatedSize_ += allocSize;
     requestedSize_ += blobSize;
     spinlock_.unlock();
@@ -106,13 +115,8 @@ MmcMemBlobPtr MmcBlobAllocator::Alloc(uint64_t blobSize)
     return MmcMakeRef<MmcMemBlob>(rank_, bmAddr_ + targetOffset, blobSize, mediaType_, ALLOCATED, allocSize);
 }
 
-Result MmcBlobAllocator::Release(const MmcMemBlobPtr &blob)
+Result MmcBlobAllocator::ValidateRelease(const MmcMemBlobPtr &blob, uint64_t alignedSize) const
 {
-    if (blob == nullptr) {
-        MMC_LOG_ERROR("blob is null");
-        return MMC_ERROR;
-    }
-    auto alignedSize = AllocSizeAlignUp(blob->AllocSize());
     MMC_ASSERT_LOG_AND_RETURN(allocatedSize_ >= alignedSize,
                               "allocatedSize_ = " << allocatedSize_ << ", alignedSize = " << alignedSize, MMC_ERROR);
     MMC_ASSERT_LOG_AND_RETURN(requestedSize_ >= blob->Size(),
@@ -122,8 +126,21 @@ Result MmcBlobAllocator::Release(const MmcMemBlobPtr &blob)
         MMC_LOG_ERROR("blob address not in allocator");
         return MMC_ERROR;
     }
+    return MMC_OK;
+}
 
-    auto offset = blobAddr - bmAddr_;
+Result MmcBlobAllocator::Release(const MmcMemBlobPtr &blob)
+{
+    if (blob == nullptr) {
+        MMC_LOG_ERROR("blob is null");
+        return MMC_ERROR;
+    }
+    auto alignedSize = AllocSizeAlignUp(blob->AllocSize());
+    Result ret = ValidateRelease(blob, alignedSize);
+    if (ret != MMC_OK) {
+        return ret;
+    }
+    auto offset = blob->Gva() - bmAddr_;
     uint64_t finalOffset = offset;
     uint64_t finalSize = alignedSize;
 
@@ -157,8 +174,7 @@ Result MmcBlobAllocator::Release(const MmcMemBlobPtr &blob)
         addressTree_.erase(nextAddrPos);
     }
 
-    addressTree_.emplace(finalOffset, finalSize);
-    sizeTree_.emplace(SpaceRange{finalOffset, finalSize});
+    AddFreeRange(finalOffset, finalSize);
 
     allocatedSize_ -= alignedSize;
     requestedSize_ -= blob->Size();
@@ -233,14 +249,48 @@ Result MmcBlobAllocator::BuildFromBlobs(std::vector<std::pair<std::string, MmcMe
         // RebuildMeta 重建 Blob、Release 归还、后续 GetDesc 传播均使用该值，旧数据（allocSize_=0）自愈
         uint64_t recorded = std::max(AllocSizeAlignUp(it->second.allocSize_), AllocSizeAlignUp(size));
         it->second.allocSize_ = recorded;
-        // CAS-max：恢复时多 rank 可并行（各持各自的锁），CAS 保证全局 max 只增不减
-        uint64_t currentMax = maxAlignedSize_->load(std::memory_order_relaxed);
-        while (recorded > currentMax &&
-               !maxAlignedSize_->compare_exchange_weak(currentMax, recorded, std::memory_order_relaxed)) {}
+        RecordMaxAlignedSize(recorded);
         MMC_LOG_DEBUG("rebuild block successful, rank: " << it->second);
         ++it;
     }
     spinlock_.unlock();
+    return MMC_OK;
+}
+
+Result MmcBlobAllocator::RemoveAllocatedRange(uint64_t offset, uint64_t size, uint64_t alignedSize)
+{
+    // 查找包含该分配的空闲块
+    auto it = addressTree_.upper_bound(offset);
+    if (it != addressTree_.begin()) {
+        --it; // 回退到可能包含offset的块
+    }
+
+    if (it == addressTree_.end() || it->first > offset || (it->first + it->second) < (offset + alignedSize)) {
+        MMC_LOG_ERROR("No matching free block for blob: offset=" << offset << ", size=" << size);
+        return MMC_ERROR;
+    }
+
+    // 从空闲树中移除该块
+    uint64_t blockOffset = it->first;
+    uint64_t blockSize = it->second;
+    sizeTree_.erase(SpaceRange{blockOffset, blockSize});
+    addressTree_.erase(it);
+
+    // 分割剩余空间（前部）
+    if (blockOffset < offset) {
+        uint64_t frontSize = offset - blockOffset;
+        AddFreeRange(blockOffset, frontSize);
+    }
+
+    // 分割剩余空间（后部）
+    uint64_t endOffset = offset + alignedSize;
+    uint64_t remainingSize = (blockOffset + blockSize) - endOffset;
+    if (remainingSize > 0) {
+        AddFreeRange(endOffset, remainingSize);
+    }
+
+    // 更新已分配大小
+    allocatedSize_ += alignedSize;
     return MMC_OK;
 }
 
@@ -264,43 +314,7 @@ Result MmcBlobAllocator::ValidateAndAddAllocation(uint64_t offset, uint64_t size
         return MMC_ERROR;
     }
 
-    // 查找包含该分配的空闲块
-    auto it = addressTree_.upper_bound(offset);
-    if (it != addressTree_.begin()) {
-        --it; // 回退到可能包含offset的块
-    }
-
-    if (it == addressTree_.end() || it->first > offset || (it->first + it->second) < (offset + alignedSize)) {
-        MMC_LOG_ERROR("No matching free block for blob: offset=" << offset << ", size=" << size);
-        return MMC_ERROR;
-    }
-
-    // 从空闲树中移除该块
-    uint64_t blockOffset = it->first;
-    uint64_t blockSize = it->second;
-    sizeTree_.erase(SpaceRange{blockOffset, blockSize});
-    addressTree_.erase(it);
-
-    // 分割剩余空间（前部）
-    if (blockOffset < offset) {
-        uint64_t frontSize = offset - blockOffset;
-        SpaceRange left{blockOffset, frontSize};
-        addressTree_.emplace(left.offset_, left.size_);
-        sizeTree_.emplace(left);
-    }
-
-    // 分割剩余空间（后部）
-    uint64_t endOffset = offset + alignedSize;
-    uint64_t remainingSize = (blockOffset + blockSize) - endOffset;
-    if (remainingSize > 0) {
-        SpaceRange left{endOffset, remainingSize};
-        addressTree_.emplace(left.offset_, left.size_);
-        sizeTree_.emplace(left);
-    }
-
-    // 更新已分配大小
-    allocatedSize_ += alignedSize;
-    return MMC_OK;
+    return RemoveAllocatedRange(offset, size, alignedSize);
 }
 
 uint64_t MmcBlobAllocator::AllocSizeAlignUp(uint64_t size)

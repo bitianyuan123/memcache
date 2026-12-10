@@ -411,77 +411,155 @@ public:
     static bool IsPerRankEnabled();
 
 private:
-    MmcMetaMetricManager();
+    MmcMetaMetricManager() = default;
+    void ReadObjectCounters(MmcMetaMetricSnapshot &snapshot) const;
+    void ReadLookupCounters(MmcMetaMetricSnapshot &snapshot) const;
+    struct OperationCounters {
+        RestMetricType type;
+        prometheus::simpleapi::counter_metric_t MmcMetaMetricManager::*requests;
+        prometheus::simpleapi::counter_metric_t MmcMetaMetricManager::*successes;
+        prometheus::simpleapi::counter_metric_t MmcMetaMetricManager::*failures;
+        prometheus::simpleapi::counter_metric_t MmcMetaMetricManager::*notFound;
+        RankedOpMetrics MmcMetaMetricManager::*ranked;
+    };
+    static const OperationCounters operationCounters_[];
+    static const OperationCounters *GetOperationCounters(RestMetricType type);
     ~MmcMetaMetricManager() = default;
 
     // global counters (unchanged)
-    prometheus::simpleapi::counter_metric_t allocRequestCounter_;
-    prometheus::simpleapi::counter_metric_t allocSuccessCounter_;
-    prometheus::simpleapi::counter_metric_t allocFailureCounter_;
-    prometheus::simpleapi::counter_metric_t batchAllocRequestCounter_;
-    prometheus::simpleapi::counter_metric_t batchAllocSuccessCounter_;
-    prometheus::simpleapi::counter_metric_t batchAllocFailureCounter_;
-    prometheus::simpleapi::counter_metric_t getRequestCounter_;
-    prometheus::simpleapi::counter_metric_t getSuccessCounter_;
-    prometheus::simpleapi::counter_metric_t getFailureCounter_;
-    prometheus::simpleapi::counter_metric_t getNotFoundCounter_;
-    prometheus::simpleapi::counter_metric_t batchGetRequestCounter_;
-    prometheus::simpleapi::counter_metric_t batchGetSuccessCounter_;
-    prometheus::simpleapi::counter_metric_t batchGetFailureCounter_;
-    prometheus::simpleapi::counter_metric_t batchGetNotFoundCounter_;
-    prometheus::simpleapi::counter_metric_t removeRequestCounter_;
-    prometheus::simpleapi::counter_metric_t removeSuccessCounter_;
-    prometheus::simpleapi::counter_metric_t removeFailureCounter_;
-    prometheus::simpleapi::counter_metric_t removeNotFoundCounter_;
-    prometheus::simpleapi::counter_metric_t batchRemoveRequestCounter_;
-    prometheus::simpleapi::counter_metric_t batchRemoveSuccessCounter_;
-    prometheus::simpleapi::counter_metric_t batchRemoveFailureCounter_;
-    prometheus::simpleapi::counter_metric_t batchRemoveNotFoundCounter_;
-    prometheus::simpleapi::counter_metric_t removeAllRequestCounter_;
-    prometheus::simpleapi::counter_metric_t removeAllSuccessCounter_;
-    prometheus::simpleapi::counter_metric_t removeAllFailureCounter_;
-    prometheus::simpleapi::counter_metric_t updateStateRequestCounter_;
-    prometheus::simpleapi::counter_metric_t updateStateSuccessCounter_;
-    prometheus::simpleapi::counter_metric_t updateStateFailureCounter_;
-    prometheus::simpleapi::counter_metric_t updateStateNotFoundCounter_;
-    prometheus::simpleapi::counter_metric_t batchUpdateStateRequestCounter_;
-    prometheus::simpleapi::counter_metric_t batchUpdateStateSuccessCounter_;
-    prometheus::simpleapi::counter_metric_t batchUpdateStateFailureCounter_;
-    prometheus::simpleapi::counter_metric_t batchUpdateStateNotFoundCounter_;
-    prometheus::simpleapi::counter_metric_t queryRequestCounter_;
-    prometheus::simpleapi::counter_metric_t querySuccessCounter_;
-    prometheus::simpleapi::counter_metric_t queryFailureCounter_;
-    prometheus::simpleapi::counter_metric_t queryNotFoundCounter_;
-    prometheus::simpleapi::counter_metric_t batchQueryRequestCounter_;
-    prometheus::simpleapi::counter_metric_t batchQuerySuccessCounter_;
-    prometheus::simpleapi::counter_metric_t batchQueryFailureCounter_;
-    prometheus::simpleapi::counter_metric_t batchQueryNotFoundCounter_;
-    prometheus::simpleapi::counter_metric_t getAllKeysRequestCounter_;
-    prometheus::simpleapi::counter_metric_t getAllKeysSuccessCounter_;
-    prometheus::simpleapi::counter_metric_t getAllKeysFailureCounter_;
-    prometheus::simpleapi::counter_metric_t existKeyRequestCounter_;
-    prometheus::simpleapi::counter_metric_t existKeySuccessCounter_;
-    prometheus::simpleapi::counter_metric_t existKeyFailureCounter_;
-    prometheus::simpleapi::counter_metric_t existKeyNotFoundCounter_;
-    prometheus::simpleapi::counter_metric_t batchExistKeyRequestCounter_;
-    prometheus::simpleapi::counter_metric_t batchExistKeySuccessCounter_;
-    prometheus::simpleapi::counter_metric_t batchExistKeyFailureCounter_;
-    prometheus::simpleapi::counter_metric_t batchExistKeyNotFoundCounter_;
-    prometheus::simpleapi::counter_metric_t mountRequestCounter_;
-    prometheus::simpleapi::counter_metric_t mountSuccessCounter_;
-    prometheus::simpleapi::counter_metric_t mountFailureCounter_;
-    prometheus::simpleapi::counter_metric_t unmountRequestCounter_;
-    prometheus::simpleapi::counter_metric_t unmountSuccessCounter_;
-    prometheus::simpleapi::counter_metric_t unmountFailureCounter_;
-    prometheus::simpleapi::counter_metric_t evictCounter_;
-    prometheus::simpleapi::counter_metric_t rewarmCounter_;
-    prometheus::simpleapi::counter_metric_t rewarmFailCounter_;
-    prometheus::simpleapi::counter_metric_t getHitDramCounter_;
-    prometheus::simpleapi::counter_metric_t getHitSsdCounter_;
-    prometheus::simpleapi::counter_metric_t queryHitKeysCounter_;
-    prometheus::simpleapi::counter_metric_t rewarmBytesCounter_;
-    prometheus::simpleapi::gauge_metric_t rewarmBytesCurrentGauge_;
-    prometheus::simpleapi::gauge_metric_t keyCountGauge_;
+    prometheus::simpleapi::counter_metric_t allocRequestCounter_{"memcache_alloc_requests_total",
+                                                                 "Total number of Alloc requests"};
+    prometheus::simpleapi::counter_metric_t allocSuccessCounter_{"memcache_alloc_successes_total",
+                                                                 "Total number of Alloc successes"};
+    prometheus::simpleapi::counter_metric_t allocFailureCounter_{"memcache_alloc_failures_total",
+                                                                 "Total number of Alloc failures"};
+    prometheus::simpleapi::counter_metric_t batchAllocRequestCounter_{"memcache_batch_alloc_requests_total",
+                                                                      "Total number of BatchAlloc requests"};
+    prometheus::simpleapi::counter_metric_t batchAllocSuccessCounter_{"memcache_batch_alloc_successes_total",
+                                                                      "Total number of BatchAlloc successes"};
+    prometheus::simpleapi::counter_metric_t batchAllocFailureCounter_{"memcache_batch_alloc_failures_total",
+                                                                      "Total number of BatchAlloc failures"};
+    prometheus::simpleapi::counter_metric_t getRequestCounter_{"memcache_get_requests_total",
+                                                               "Total number of Get requests"};
+    prometheus::simpleapi::counter_metric_t getSuccessCounter_{"memcache_get_successes_total",
+                                                               "Total number of Get successes"};
+    prometheus::simpleapi::counter_metric_t getFailureCounter_{"memcache_get_failures_total",
+                                                               "Total number of Get failures"};
+    prometheus::simpleapi::counter_metric_t getNotFoundCounter_{"memcache_get_not_found_total",
+                                                                "Total number of Get not found results"};
+    prometheus::simpleapi::counter_metric_t batchGetRequestCounter_{"memcache_batch_get_requests_total",
+                                                                    "Total number of BatchGet requests"};
+    prometheus::simpleapi::counter_metric_t batchGetSuccessCounter_{"memcache_batch_get_successes_total",
+                                                                    "Total number of BatchGet successes"};
+    prometheus::simpleapi::counter_metric_t batchGetFailureCounter_{"memcache_batch_get_failures_total",
+                                                                    "Total number of BatchGet failures"};
+    prometheus::simpleapi::counter_metric_t batchGetNotFoundCounter_{"memcache_batch_get_not_found_total",
+                                                                     "Total number of BatchGet not found results"};
+    prometheus::simpleapi::counter_metric_t removeRequestCounter_{"memcache_remove_requests_total",
+                                                                  "Total number of Remove requests"};
+    prometheus::simpleapi::counter_metric_t removeSuccessCounter_{"memcache_remove_successes_total",
+                                                                  "Total number of Remove successes"};
+    prometheus::simpleapi::counter_metric_t removeFailureCounter_{"memcache_remove_failures_total",
+                                                                  "Total number of Remove failures"};
+    prometheus::simpleapi::counter_metric_t removeNotFoundCounter_{"memcache_remove_not_found_total",
+                                                                   "Total number of Remove not found results"};
+    prometheus::simpleapi::counter_metric_t batchRemoveRequestCounter_{"memcache_batch_remove_requests_total",
+                                                                       "Total number of BatchRemove requests"};
+    prometheus::simpleapi::counter_metric_t batchRemoveSuccessCounter_{"memcache_batch_remove_successes_total",
+                                                                       "Total number of BatchRemove successes"};
+    prometheus::simpleapi::counter_metric_t batchRemoveFailureCounter_{"memcache_batch_remove_failures_total",
+                                                                       "Total number of BatchRemove failures"};
+    prometheus::simpleapi::counter_metric_t batchRemoveNotFoundCounter_{
+        "memcache_batch_remove_not_found_total", "Total number of BatchRemove not found results"};
+    prometheus::simpleapi::counter_metric_t removeAllRequestCounter_{"memcache_remove_all_requests_total",
+                                                                     "Total number of RemoveAll requests"};
+    prometheus::simpleapi::counter_metric_t removeAllSuccessCounter_{"memcache_remove_all_successes_total",
+                                                                     "Total number of RemoveAll successes"};
+    prometheus::simpleapi::counter_metric_t removeAllFailureCounter_{"memcache_remove_all_failures_total",
+                                                                     "Total number of RemoveAll failures"};
+    prometheus::simpleapi::counter_metric_t updateStateRequestCounter_{"memcache_update_state_requests_total",
+                                                                       "Total number of UpdateState requests"};
+    prometheus::simpleapi::counter_metric_t updateStateSuccessCounter_{"memcache_update_state_successes_total",
+                                                                       "Total number of UpdateState successes"};
+    prometheus::simpleapi::counter_metric_t updateStateFailureCounter_{"memcache_update_state_failures_total",
+                                                                       "Total number of UpdateState failures"};
+    prometheus::simpleapi::counter_metric_t updateStateNotFoundCounter_{
+        "memcache_update_state_not_found_total", "Total number of UpdateState not found results"};
+    prometheus::simpleapi::counter_metric_t batchUpdateStateRequestCounter_{
+        "memcache_batch_update_state_requests_total", "Total number of BatchUpdateState requests"};
+    prometheus::simpleapi::counter_metric_t batchUpdateStateSuccessCounter_{
+        "memcache_batch_update_state_successes_total", "Total number of BatchUpdateState successes"};
+    prometheus::simpleapi::counter_metric_t batchUpdateStateFailureCounter_{
+        "memcache_batch_update_state_failures_total", "Total number of BatchUpdateState failures"};
+    prometheus::simpleapi::counter_metric_t batchUpdateStateNotFoundCounter_{
+        "memcache_batch_update_state_not_found_total", "Total number of BatchUpdateState not found results"};
+    prometheus::simpleapi::counter_metric_t queryRequestCounter_{"memcache_query_requests_total",
+                                                                 "Total number of Query requests"};
+    prometheus::simpleapi::counter_metric_t querySuccessCounter_{"memcache_query_successes_total",
+                                                                 "Total number of Query successes"};
+    prometheus::simpleapi::counter_metric_t queryFailureCounter_{"memcache_query_failures_total",
+                                                                 "Total number of Query failures"};
+    prometheus::simpleapi::counter_metric_t queryNotFoundCounter_{"memcache_query_not_found_total",
+                                                                  "Total number of Query not found results"};
+    prometheus::simpleapi::counter_metric_t batchQueryRequestCounter_{"memcache_batch_query_requests_total",
+                                                                      "Total number of BatchQuery requests"};
+    prometheus::simpleapi::counter_metric_t batchQuerySuccessCounter_{"memcache_batch_query_successes_total",
+                                                                      "Total number of BatchQuery successes"};
+    prometheus::simpleapi::counter_metric_t batchQueryFailureCounter_{"memcache_batch_query_failures_total",
+                                                                      "Total number of BatchQuery failures"};
+    prometheus::simpleapi::counter_metric_t batchQueryNotFoundCounter_{"memcache_batch_query_not_found_total",
+                                                                       "Total number of BatchQuery not found results"};
+    prometheus::simpleapi::counter_metric_t getAllKeysRequestCounter_{"memcache_get_all_keys_requests_total",
+                                                                      "Total number of GetAllKeys requests"};
+    prometheus::simpleapi::counter_metric_t getAllKeysSuccessCounter_{"memcache_get_all_keys_successes_total",
+                                                                      "Total number of GetAllKeys successes"};
+    prometheus::simpleapi::counter_metric_t getAllKeysFailureCounter_{"memcache_get_all_keys_failures_total",
+                                                                      "Total number of GetAllKeys failures"};
+    prometheus::simpleapi::counter_metric_t existKeyRequestCounter_{"memcache_exist_key_requests_total",
+                                                                    "Total number of ExistKey requests"};
+    prometheus::simpleapi::counter_metric_t existKeySuccessCounter_{"memcache_exist_key_successes_total",
+                                                                    "Total number of ExistKey successes"};
+    prometheus::simpleapi::counter_metric_t existKeyFailureCounter_{"memcache_exist_key_failures_total",
+                                                                    "Total number of ExistKey failures"};
+    prometheus::simpleapi::counter_metric_t existKeyNotFoundCounter_{"memcache_exist_key_not_found_total",
+                                                                     "Total number of ExistKey not found results"};
+    prometheus::simpleapi::counter_metric_t batchExistKeyRequestCounter_{"memcache_batch_exist_key_requests_total",
+                                                                         "Total number of BatchExistKey requests"};
+    prometheus::simpleapi::counter_metric_t batchExistKeySuccessCounter_{"memcache_batch_exist_key_successes_total",
+                                                                         "Total number of BatchExistKey successes"};
+    prometheus::simpleapi::counter_metric_t batchExistKeyFailureCounter_{"memcache_batch_exist_key_failures_total",
+                                                                         "Total number of BatchExistKey failures"};
+    prometheus::simpleapi::counter_metric_t batchExistKeyNotFoundCounter_{
+        "memcache_batch_exist_key_not_found_total", "Total number of BatchExistKey not found results"};
+    prometheus::simpleapi::counter_metric_t mountRequestCounter_{"memcache_mount_requests_total",
+                                                                 "Total number of Mount requests"};
+    prometheus::simpleapi::counter_metric_t mountSuccessCounter_{"memcache_mount_successes_total",
+                                                                 "Total number of Mount successes"};
+    prometheus::simpleapi::counter_metric_t mountFailureCounter_{"memcache_mount_failures_total",
+                                                                 "Total number of Mount failures"};
+    prometheus::simpleapi::counter_metric_t unmountRequestCounter_{"memcache_unmount_requests_total",
+                                                                   "Total number of Unmount requests"};
+    prometheus::simpleapi::counter_metric_t unmountSuccessCounter_{"memcache_unmount_successes_total",
+                                                                   "Total number of Unmount successes"};
+    prometheus::simpleapi::counter_metric_t unmountFailureCounter_{"memcache_unmount_failures_total",
+                                                                   "Total number of Unmount failures"};
+    prometheus::simpleapi::counter_metric_t evictCounter_{"memcache_evict_operations_total",
+                                                          "Total number of eviction operations"};
+    prometheus::simpleapi::counter_metric_t rewarmCounter_{"memcache_rewarm_total",
+                                                           "Total number of SSD->DRAM rewarm operations"};
+    prometheus::simpleapi::counter_metric_t rewarmFailCounter_{"memcache_rewarm_failed_total",
+                                                               "Total number of failed SSD->DRAM rewarm operations"};
+    prometheus::simpleapi::counter_metric_t getHitDramCounter_{"memcache_get_hits_dram_total",
+                                                               "Total number of Get hits served from DRAM"};
+    prometheus::simpleapi::counter_metric_t getHitSsdCounter_{
+        "memcache_get_hits_ssd_total", "Total number of Get hits served from SSD (direct read or rewarm)"};
+    prometheus::simpleapi::counter_metric_t queryHitKeysCounter_{"memcache_query_hit_keys_total",
+                                                                 "Total number of keys hit by Query and BatchQuery"};
+    prometheus::simpleapi::counter_metric_t rewarmBytesCounter_{"memcache_rewarm_bytes_total",
+                                                                "Total bytes rewarmed from SSD to DRAM"};
+    prometheus::simpleapi::gauge_metric_t rewarmBytesCurrentGauge_{"memcache_rewarm_bytes_current",
+                                                                   "Current bytes occupied by rewarmed data"};
+    prometheus::simpleapi::gauge_metric_t keyCountGauge_{"memcache_stored_keys", "Current number of stored keys"};
 
     // per-rank counters (ranked)
     RankedOpMetrics rankedAlloc_;
@@ -509,9 +587,13 @@ private:
     SimplePerRankCounter rewarmFailRankedCounter_;
     SimplePerRankCounter rewarmBytesRankedCounter_;
     SimplePerRankCounter rewarmBytesCurrentRankedCounter_;
-    prometheus::simpleapi::counter_metric_t asyncFlushBlobAddedCounter_;
-    prometheus::simpleapi::counter_metric_t asyncFlushBlobBytesCounter_;
-    prometheus::simpleapi::counter_metric_t localFirstFallbackCounter_;
+    prometheus::simpleapi::counter_metric_t asyncFlushBlobAddedCounter_{
+        "memcache_flush_blobs_total", "Total number of SSD blobs registered via async flush"};
+    prometheus::simpleapi::counter_metric_t asyncFlushBlobBytesCounter_{"memcache_flush_bytes_total",
+                                                                        "Total bytes flushed to SSD via async flush"};
+    prometheus::simpleapi::counter_metric_t localFirstFallbackCounter_{
+        "memcache_local_first_fallback_total",
+        "ALLOC_LOCAL_FIRST target backendId alloc failures falling back to random"};
     SimplePerRankCounter asyncFlushBlobAddedRankedCounter_;
     SimplePerRankCounter asyncFlushBlobBytesRankedCounter_;
 };

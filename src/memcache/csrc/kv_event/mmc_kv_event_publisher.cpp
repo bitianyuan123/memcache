@@ -248,6 +248,35 @@ void KvEventPublisher::PublishBatch(const std::vector<PendingEvent> &batch)
     PublishEvents(events);
 }
 
+void KvEventPublisher::RecordPublishedEvent(const KvEvent &event)
+{
+    switch (event.type) {
+        case KvEventType::STORED:
+            publishedStoredEvents_.fetch_add(1, std::memory_order_relaxed);
+            break;
+        case KvEventType::REMOVED:
+            publishedRemovedEvents_.fetch_add(1, std::memory_order_relaxed);
+            break;
+        case KvEventType::CLEARED:
+            publishedClearedEvents_.fetch_add(1, std::memory_order_relaxed);
+            break;
+        default:
+            break;
+    }
+    if (event.medium.empty()) {
+        return;
+    }
+    if (event.medium == "xpu") {
+        publishedHbmEvents_.fetch_add(1, std::memory_order_relaxed);
+    } else if (event.medium == "cpu") {
+        publishedDramEvents_.fetch_add(1, std::memory_order_relaxed);
+    } else if (event.medium == "disk") {
+        publishedSsdEvents_.fetch_add(1, std::memory_order_relaxed);
+    } else {
+        publishedUnknownMediumEvents_.fetch_add(1, std::memory_order_relaxed);
+    }
+}
+
 void KvEventPublisher::PublishEvents(const std::vector<KvEvent> &events)
 {
     if (events.empty()) {
@@ -260,31 +289,7 @@ void KvEventPublisher::PublishEvents(const std::vector<KvEvent> &events)
         publishedBatches_.fetch_add(1, std::memory_order_relaxed);
         publishedEvents_.fetch_add(events.size(), std::memory_order_relaxed);
         for (const auto &event : events) {
-            switch (event.type) {
-                case KvEventType::STORED:
-                    publishedStoredEvents_.fetch_add(1, std::memory_order_relaxed);
-                    break;
-                case KvEventType::REMOVED:
-                    publishedRemovedEvents_.fetch_add(1, std::memory_order_relaxed);
-                    break;
-                case KvEventType::CLEARED:
-                    publishedClearedEvents_.fetch_add(1, std::memory_order_relaxed);
-                    break;
-                default:
-                    break;
-            }
-            if (event.medium.empty()) {
-                continue;
-            }
-            if (event.medium == "xpu") {
-                publishedHbmEvents_.fetch_add(1, std::memory_order_relaxed);
-            } else if (event.medium == "cpu") {
-                publishedDramEvents_.fetch_add(1, std::memory_order_relaxed);
-            } else if (event.medium == "disk") {
-                publishedSsdEvents_.fetch_add(1, std::memory_order_relaxed);
-            } else {
-                publishedUnknownMediumEvents_.fetch_add(1, std::memory_order_relaxed);
-            }
+            RecordPublishedEvent(event);
         }
     } else {
         droppedEvents_.fetch_add(events.size(), std::memory_order_relaxed);

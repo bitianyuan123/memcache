@@ -93,18 +93,8 @@ Result MmcMetaMgrProxy::Alloc(const AllocRequest &req, AllocResponse &resp)
     return MMC_OK;
 }
 
-Result MmcMetaMgrProxy::BatchAlloc(const BatchAllocRequest &req, BatchAllocResponse &resp)
+void MmcMetaMgrProxy::CheckBatchAllocWatermarks(const BatchAllocRequest &req)
 {
-    MmcMetaMetricManager &metricManager = MmcMetaMetricManager::GetInstance();
-    metricManager.IncrementRequestCounter(RestMetricType::BATCH_ALLOC, UINT32_MAX);
-    resp.results_.resize(req.keys_.size());
-    resp.blobs_.resize(req.keys_.size());
-    if (req.keys_.size() != req.options_.size()) {
-        metricManager.IncrementFailureCounter(RestMetricType::BATCH_ALLOC);
-        MMC_LOG_ERROR("BatchAlloc input size mismatch, key count: " << req.keys_.size()
-                                                                    << ", option count: " << req.options_.size());
-        return MMC_ERROR;
-    }
     // Watermark checks are batch-level: doing them once per key serializes every
     // BatchAlloc through the global allocator lock and walks all rank allocators
     // thousands of times per request.
@@ -122,6 +112,21 @@ Result MmcMetaMgrProxy::BatchAlloc(const BatchAllocRequest &req, BatchAllocRespo
             metaMangerPtr_->CheckAndEvict(static_cast<MediaType>(media), wantSize[media]);
         }
     }
+}
+
+Result MmcMetaMgrProxy::BatchAlloc(const BatchAllocRequest &req, BatchAllocResponse &resp)
+{
+    MmcMetaMetricManager &metricManager = MmcMetaMetricManager::GetInstance();
+    metricManager.IncrementRequestCounter(RestMetricType::BATCH_ALLOC, UINT32_MAX);
+    resp.results_.resize(req.keys_.size());
+    resp.blobs_.resize(req.keys_.size());
+    if (req.keys_.size() != req.options_.size()) {
+        metricManager.IncrementFailureCounter(RestMetricType::BATCH_ALLOC);
+        MMC_LOG_ERROR("BatchAlloc input size mismatch, key count: " << req.keys_.size()
+                                                                    << ", option count: " << req.options_.size());
+        return MMC_ERROR;
+    }
+    CheckBatchAllocWatermarks(req);
     for (size_t i = 0; i < req.keys_.size(); ++i) {
         // per-rank tracking: UINT32_MAX if no preferred rank specified
         const uint32_t rank = req.options_[i].preferredRank_.empty() ? UINT32_MAX : req.options_[i].preferredRank_[0];
@@ -207,6 +212,35 @@ Result MmcMetaMgrProxy::BatchUpdateState(const BatchUpdateRequest &req, BatchUpd
     return MMC_OK;
 }
 
+void MmcMetaMgrProxy::AddBatchLeases(const BatchUpdateLeaseRequest &req, BatchUpdateLeaseResponse &resp)
+{
+    resp.batchQueryInfos_.resize(req.keys_.size());
+    constexpr size_t singleBlobCount = 1U;
+    for (size_t i = 0; i < req.keys_.size(); ++i) {
+        const auto &key = req.keys_[i];
+        MemObjQueryInfo queryInfo;
+        TP_TRACE_BEGIN(TP_MMC_META_ADD_LEASE);
+        Result ret = metaMangerPtr_->AddLease(key, req.operateIds_[i], req.leaseTtlMs_, queryInfo);
+        TP_TRACE_END(TP_MMC_META_ADD_LEASE, ret);
+        if (ret != MMC_OK) {
+            MMC_LOG_ERROR("BatchUpdateLease add lease failed for key:" << key << ", ret:" << ret);
+            resp.results_[i] = ret;
+            continue;
+        }
+
+        if (!queryInfo.valid_ || queryInfo.numBlobs_ != singleBlobCount || queryInfo.blobs_.size() != singleBlobCount) {
+            MMC_LOG_ERROR("BatchUpdateLease got invalid query info for key:"
+                          << key << ", valid=" << queryInfo.valid_
+                          << ", numBlobs=" << static_cast<uint32_t>(queryInfo.numBlobs_)
+                          << ", blobsSize=" << queryInfo.blobs_.size() << ", singleBlobCount=" << singleBlobCount);
+            resp.results_[i] = MMC_ERROR;
+            continue;
+        }
+        resp.results_[i] = MMC_OK;
+        resp.batchQueryInfos_[i] = std::move(queryInfo);
+    }
+}
+
 Result MmcMetaMgrProxy::BatchUpdateLease(const BatchUpdateLeaseRequest &req, BatchUpdateLeaseResponse &resp)
 {
     resp.ret_ = MMC_OK;
@@ -247,31 +281,7 @@ Result MmcMetaMgrProxy::BatchUpdateLease(const BatchUpdateLeaseRequest &req, Bat
         return MMC_OK;
     }
 
-    resp.batchQueryInfos_.resize(req.keys_.size());
-    constexpr size_t singleBlobCount = 1U;
-    for (size_t i = 0; i < req.keys_.size(); ++i) {
-        const auto &key = req.keys_[i];
-        MemObjQueryInfo queryInfo;
-        TP_TRACE_BEGIN(TP_MMC_META_ADD_LEASE);
-        Result ret = metaMangerPtr_->AddLease(key, req.operateIds_[i], req.leaseTtlMs_, queryInfo);
-        TP_TRACE_END(TP_MMC_META_ADD_LEASE, ret);
-        if (ret != MMC_OK) {
-            MMC_LOG_ERROR("BatchUpdateLease add lease failed for key:" << key << ", ret:" << ret);
-            resp.results_[i] = ret;
-            continue;
-        }
-
-        if (!queryInfo.valid_ || queryInfo.numBlobs_ != singleBlobCount || queryInfo.blobs_.size() != singleBlobCount) {
-            MMC_LOG_ERROR("BatchUpdateLease got invalid query info for key:"
-                          << key << ", valid=" << queryInfo.valid_
-                          << ", numBlobs=" << static_cast<uint32_t>(queryInfo.numBlobs_)
-                          << ", blobsSize=" << queryInfo.blobs_.size() << ", singleBlobCount=" << singleBlobCount);
-            resp.results_[i] = MMC_ERROR;
-            continue;
-        }
-        resp.results_[i] = MMC_OK;
-        resp.batchQueryInfos_[i] = std::move(queryInfo);
-    }
+    AddBatchLeases(req, resp);
     return MMC_OK;
 }
 
@@ -367,6 +377,35 @@ Result MmcMetaMgrProxy::QuerySegment(const std::string &segmentId, nlohmann::jso
     return MMC_UNMATCHED_KEY;
 }
 
+void MmcMetaMgrProxy::FillBatchGetEntry(const BatchGetRequest &req, size_t i, MmcMemMetaDesc &objMeta,
+                                        BatchAllocResponse &resp)
+{
+    const bool invalidSsdRoute = HasUnapprovedSsdBlob(objMeta, req.keys_[i], "BatchGet", metaMangerPtr_.Get(),
+                                                      req.targetMediaType_ == MEDIA_HBM, req.slot_);
+    if (objMeta.numBlobs_ == 0 || objMeta.blobs_.empty() || invalidSsdRoute) {
+        MMC_LOG_WARN("BatchGet key: " << req.keys_[i]
+                                      << " no blob found, numBlobs: " << static_cast<unsigned int>(objMeta.numBlobs_)
+                                      << ", blobs.size: " << objMeta.blobs_.size());
+        resp.numBlobs_[i] = 0;
+        resp.blobs_[i] = {};
+        resp.prots_[i] = 0;
+        resp.priorities_[i] = 0;
+        resp.results_[i] = objMeta.ssdRouteUnavailable || invalidSsdRoute ? MMC_SSD_NOT_AVAILABLE : MMC_UNMATCHED_KEY;
+    } else {
+        resp.numBlobs_[i] = objMeta.numBlobs_;
+        resp.blobs_[i] = std::move(objMeta.blobs_);
+        if (objMeta.fileSlot != 0 && resp.blobs_[i].front().mediaType_ == MEDIA_SSD) {
+            if (resp.fileSlots_.empty()) {
+                resp.fileSlots_.resize(req.keys_.size());
+            }
+            resp.fileSlots_[i] = objMeta.fileSlot;
+        }
+        resp.prots_[i] = objMeta.prot_;
+        resp.priorities_[i] = objMeta.priority_;
+        resp.results_[i] = MMC_OK;
+    }
+}
+
 Result MmcMetaMgrProxy::BatchGet(const BatchGetRequest &req, BatchAllocResponse &resp)
 {
     const uint32_t rank = req.rankId_;
@@ -391,32 +430,7 @@ Result MmcMetaMgrProxy::BatchGet(const BatchGetRequest &req, BatchAllocResponse 
 
     for (size_t i = 0; i < keyCount; ++i) {
         metricManager.IncrementRequestCounter(RestMetricType::GET, rank);
-        auto &objMeta = objMetas[i];
-        const bool invalidSsdRoute = HasUnapprovedSsdBlob(objMeta, req.keys_[i], "BatchGet", metaMangerPtr_.Get(),
-                                                          req.targetMediaType_ == MEDIA_HBM, req.slot_);
-        if (objMeta.numBlobs_ == 0 || objMeta.blobs_.empty() || invalidSsdRoute) {
-            MMC_LOG_WARN("BatchGet key: " << req.keys_[i] << " no blob found, numBlobs: "
-                                          << static_cast<unsigned int>(objMeta.numBlobs_)
-                                          << ", blobs.size: " << objMeta.blobs_.size());
-            resp.numBlobs_[i] = 0;
-            resp.blobs_[i] = {};
-            resp.prots_[i] = 0;
-            resp.priorities_[i] = 0;
-            resp.results_[i] =
-                objMeta.ssdRouteUnavailable || invalidSsdRoute ? MMC_SSD_NOT_AVAILABLE : MMC_UNMATCHED_KEY;
-        } else {
-            resp.numBlobs_[i] = objMeta.numBlobs_;
-            resp.blobs_[i] = std::move(objMeta.blobs_);
-            if (objMeta.fileSlot != 0 && resp.blobs_[i].front().mediaType_ == MEDIA_SSD) {
-                if (resp.fileSlots_.empty()) {
-                    resp.fileSlots_.resize(keyCount);
-                }
-                resp.fileSlots_[i] = objMeta.fileSlot;
-            }
-            resp.prots_[i] = objMeta.prot_;
-            resp.priorities_[i] = objMeta.priority_;
-            resp.results_[i] = MMC_OK;
-        }
+        FillBatchGetEntry(req, i, objMetas[i], resp);
         IncrementResultCounter(metricManager, RestMetricType::GET, resp.results_[i], rank);
     }
     IncrementBatchResultCounter(metricManager, RestMetricType::BATCH_GET, resp.results_, rank);
@@ -442,26 +456,16 @@ Result MmcMetaMgrProxy::ExistKey(const IsExistRequest &req, IsExistResponse &res
     return resp.ret_;
 }
 
-Result MmcMetaMgrProxy::BatchExistKey(const BatchIsExistRequest &req, BatchIsExistResponse &resp)
+void MmcMetaMgrProxy::LookupMissingKeys(const BatchIsExistRequest &req, BatchIsExistResponse &resp)
 {
-    MmcMetaMetricManager &metricManager = MmcMetaMetricManager::GetInstance();
-    metricManager.IncrementRequestCounter(RestMetricType::BATCH_EXIST_KEY, UINT32_MAX);
-    // 聚合预取：批量交由 MmcMetaManager::BatchExist 一次异步按 rank 回温，避免逐 key 单条预取
-    auto ret = metaMangerPtr_->BatchExist(req.keys_, resp.results_);
-    if (ret != MMC_OK) {
-        MMC_LOG_ERROR("batch exist failed, ret: " << ret);
-    }
-
     std::vector<size_t> missingIndexes;
     std::vector<std::string> missingKeys;
-    if (metaMangerPtr_->IsSsdMetadataSeparated()) {
-        missingIndexes.reserve(req.keys_.size());
-        missingKeys.reserve(req.keys_.size());
-        for (size_t i = 0; i < resp.results_.size(); ++i) {
-            if (resp.results_[i] == MMC_UNMATCHED_KEY) {
-                missingIndexes.push_back(i);
-                missingKeys.push_back(req.keys_[i]);
-            }
+    missingIndexes.reserve(req.keys_.size());
+    missingKeys.reserve(req.keys_.size());
+    for (size_t i = 0; i < resp.results_.size(); ++i) {
+        if (resp.results_[i] == MMC_UNMATCHED_KEY) {
+            missingIndexes.push_back(i);
+            missingKeys.push_back(req.keys_[i]);
         }
     }
 
@@ -479,6 +483,21 @@ Result MmcMetaMgrProxy::BatchExistKey(const BatchIsExistRequest &req, BatchIsExi
                 resp.results_[missingIndexes[index]] = storageResults[index];
             }
         }
+    }
+}
+
+Result MmcMetaMgrProxy::BatchExistKey(const BatchIsExistRequest &req, BatchIsExistResponse &resp)
+{
+    MmcMetaMetricManager &metricManager = MmcMetaMetricManager::GetInstance();
+    metricManager.IncrementRequestCounter(RestMetricType::BATCH_EXIST_KEY, UINT32_MAX);
+    // 聚合预取：批量交由 MmcMetaManager::BatchExist 一次异步按 rank 回温，避免逐 key 单条预取
+    auto ret = metaMangerPtr_->BatchExist(req.keys_, resp.results_);
+    if (ret != MMC_OK) {
+        MMC_LOG_ERROR("batch exist failed, ret: " << ret);
+    }
+
+    if (metaMangerPtr_->IsSsdMetadataSeparated()) {
+        LookupMissingKeys(req, resp);
     }
 
     for (size_t i = 0; i < resp.results_.size(); ++i) {
@@ -502,6 +521,28 @@ Result MmcMetaMgrProxy::BatchPromote(const BatchPromoteRequest &req, BatchPromot
     return MMC_OK;
 }
 
+Result MmcMetaMgrProxy::QueryStorage(const QueryRequest &req, QueryResponse &resp)
+{
+    std::vector<Result> storageResults;
+    std::vector<StorageObjectInfo> storageInfos;
+    uint32_t storageRank = UINT32_MAX;
+    Result storageRet =
+        metaMangerPtr_->BatchStorageStatRpc(BatchStorageStatRequest({req.key_}, false), storageResults, storageInfos,
+                                            static_cast<uint32_t>(GetRankIdByOperateId(req.operateId_)), &storageRank);
+    if (storageRet != MMC_OK) {
+        MMC_LOG_WARN("Query storage stat failed, key=" << req.key_ << ", ret=" << storageRet);
+        return storageRet;
+    }
+    if (storageResults.empty()) {
+        return MMC_UNMATCHED_KEY;
+    }
+    if (storageResults.front() == MMC_OK) {
+        const uint64_t storageSize = storageInfos.empty() ? 0 : storageInfos[0].size;
+        FillStorageQueryInfo(resp.queryInfo_, storageRank, storageSize);
+    }
+    return storageResults.front();
+}
+
 Result MmcMetaMgrProxy::Query(const QueryRequest &req, QueryResponse &resp)
 {
     MmcMetaMetricManager &metricManager = MmcMetaMetricManager::GetInstance();
@@ -518,28 +559,54 @@ Result MmcMetaMgrProxy::Query(const QueryRequest &req, QueryResponse &resp)
     // (layer-wise queries rely on prefetch and must not get a storage-only descriptor).
     if (metaRet == MMC_UNMATCHED_KEY && metaMangerPtr_->IsSsdMetadataSeparated() &&
         (req.flag_ & GET_KEY_INFO_FOR_LAYER_WISE) == 0) {
-        std::vector<Result> storageResults;
-        std::vector<StorageObjectInfo> storageInfos;
-        uint32_t storageRank = UINT32_MAX;
-        Result storageRet = metaMangerPtr_->BatchStorageStatRpc(
-            BatchStorageStatRequest({req.key_}, false), storageResults, storageInfos,
-            static_cast<uint32_t>(GetRankIdByOperateId(req.operateId_)), &storageRank);
-        if (storageRet != MMC_OK) {
-            MMC_LOG_WARN("Query storage stat failed, key=" << req.key_ << ", ret=" << storageRet);
-            metaRet = storageRet;
-        } else if (!storageResults.empty() && storageResults[0] == MMC_OK) {
-            const uint64_t storageSize = storageInfos.empty() ? 0 : storageInfos[0].size;
-            FillStorageQueryInfo(resp.queryInfo_, storageRank, storageSize);
-            metaRet = MMC_OK;
-        } else if (!storageResults.empty() && storageResults[0] != MMC_UNMATCHED_KEY) {
-            metaRet = storageResults[0];
-        }
+        metaRet = QueryStorage(req, resp);
     }
     if (metaRet == MMC_OK && resp.queryInfo_.valid_) {
         metricManager.IncrementQueryHitKeysCounter();
     }
     IncrementResultCounter(metricManager, RestMetricType::QUERY, metaRet, UINT32_MAX);
     return metaRet;
+}
+
+void MmcMetaMgrProxy::BatchQueryStorage(const BatchQueryRequest &req, const std::vector<size_t> &missingIndexes,
+                                        std::vector<Result> &results, std::vector<MemObjQueryInfo> &queryInfos)
+{
+    if (missingIndexes.empty()) {
+        return;
+    }
+
+    std::vector<std::string> missingKeys;
+    missingKeys.reserve(missingIndexes.size());
+    for (size_t index : missingIndexes) {
+        missingKeys.push_back(req.keys_[index]);
+    }
+
+    std::vector<Result> storageResults;
+    std::vector<StorageObjectInfo> storageInfos;
+    uint32_t storageRank = UINT32_MAX;
+    Result storageRet = metaMangerPtr_->BatchStorageStatRpc(
+        BatchStorageStatRequest(std::move(missingKeys), false), storageResults, storageInfos,
+        static_cast<uint32_t>(GetRankIdByOperateId(req.operateId_)), &storageRank);
+    if (storageRet != MMC_OK) {
+        MMC_LOG_WARN("BatchQuery storage stat failed, key count=" << missingIndexes.size() << ", ret=" << storageRet);
+        for (size_t index : missingIndexes) {
+            results[index] = storageRet;
+        }
+    } else {
+        for (size_t i = 0; i < missingIndexes.size(); ++i) {
+            const size_t index = missingIndexes[i];
+            if (i >= storageResults.size() || i >= storageInfos.size()) {
+                results[index] = MMC_ERROR;
+                continue;
+            }
+            if (storageResults[i] != MMC_OK) {
+                results[index] = storageResults[i];
+                continue;
+            }
+            FillStorageQueryInfo(queryInfos[index], storageRank, storageInfos[i].size);
+            results[index] = MMC_OK;
+        }
+    }
 }
 
 Result MmcMetaMgrProxy::BatchQuery(const BatchQueryRequest &req, BatchQueryResponse &resp)
@@ -558,50 +625,17 @@ Result MmcMetaMgrProxy::BatchQuery(const BatchQueryRequest &req, BatchQueryRespo
     std::vector<MemObjQueryInfo> queryInfos(req.keys_.size());
     std::vector<size_t> missingIndexes;
     missingIndexes.reserve(req.keys_.size());
-    const bool separated = metaMangerPtr_->IsSsdMetadataSeparated();
-    const bool layerWise = (req.flag_ & GET_KEY_INFO_FOR_LAYER_WISE) != 0;
+    const bool queryStorageOnMiss =
+        metaMangerPtr_->IsSsdMetadataSeparated() && (req.flag_ & GET_KEY_INFO_FOR_LAYER_WISE) == 0;
     for (size_t index = 0; index < req.keys_.size(); ++index) {
         metricManager.IncrementRequestCounter(RestMetricType::QUERY, UINT32_MAX);
         results[index] = metaMangerPtr_->Query(req.keys_[index], req.operateId_, req.flag_, queryInfos[index]);
-        if (results[index] == MMC_UNMATCHED_KEY && separated && !layerWise) {
+        if (results[index] == MMC_UNMATCHED_KEY && queryStorageOnMiss) {
             missingIndexes.push_back(index);
         }
     }
 
-    if (!missingIndexes.empty()) {
-        std::vector<std::string> missingKeys;
-        missingKeys.reserve(missingIndexes.size());
-        for (size_t index : missingIndexes) {
-            missingKeys.push_back(req.keys_[index]);
-        }
-        std::vector<Result> storageResults;
-        std::vector<StorageObjectInfo> storageInfos;
-        uint32_t storageRank = UINT32_MAX;
-        Result storageRet = metaMangerPtr_->BatchStorageStatRpc(
-            BatchStorageStatRequest(std::move(missingKeys), false), storageResults, storageInfos,
-            static_cast<uint32_t>(GetRankIdByOperateId(req.operateId_)), &storageRank);
-        if (storageRet != MMC_OK) {
-            MMC_LOG_WARN("BatchQuery storage stat failed, key count=" << missingIndexes.size()
-                                                                      << ", ret=" << storageRet);
-            for (size_t index : missingIndexes) {
-                results[index] = storageRet;
-            }
-        } else {
-            for (size_t i = 0; i < missingIndexes.size(); ++i) {
-                const size_t index = missingIndexes[i];
-                if (i >= storageResults.size() || i >= storageInfos.size()) {
-                    results[index] = MMC_ERROR;
-                    continue;
-                }
-                if (storageResults[i] != MMC_OK) {
-                    results[index] = storageResults[i];
-                    continue;
-                }
-                FillStorageQueryInfo(queryInfos[index], storageRank, storageInfos[i].size);
-                results[index] = MMC_OK;
-            }
-        }
-    }
+    BatchQueryStorage(req, missingIndexes, results, queryInfos);
 
     for (size_t index = 0; index < req.keys_.size(); ++index) {
         if (results[index] == MMC_OK && queryInfos[index].valid_) {

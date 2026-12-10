@@ -340,6 +340,48 @@ inline bool IsVirtualNetDeviceName(const std::string &name)
     return false;
 }
 
+namespace detail {
+
+inline bool FormatInterfaceAddress(const sockaddr &address, char (&buf)[INET6_ADDRSTRLEN])
+{
+    if (address.sa_family == AF_INET) {
+        const auto &addr = reinterpret_cast<const sockaddr_in &>(address);
+        return inet_ntop(AF_INET, &addr.sin_addr, buf, sizeof(buf)) != nullptr;
+    }
+    const auto &addr = reinterpret_cast<const sockaddr_in6 &>(address);
+    const auto *in6 = &addr.sin6_addr;
+    if (IN6_IS_ADDR_LINKLOCAL(in6) || IN6_IS_ADDR_LOOPBACK(in6) || IN6_IS_ADDR_UNSPECIFIED(in6)) {
+        return false;
+    }
+    return inet_ntop(AF_INET6, in6, buf, sizeof(buf)) != nullptr;
+}
+
+struct InterfaceAddressChoice {
+    std::string address;
+    bool hasEth0 = false;
+
+    void Record(const std::string &name, const char *value)
+    {
+        if (hasEth0) {
+            return;
+        }
+        if (name == "eth0") {
+            address = value;
+            hasEth0 = true;
+        } else if (address.empty()) {
+            address = value;
+        }
+    }
+};
+
+inline bool IsUsableInterface(const ifaddrs &ifa)
+{
+    return ifa.ifa_addr != nullptr && (ifa.ifa_addr->sa_family == AF_INET || ifa.ifa_addr->sa_family == AF_INET6) &&
+           (ifa.ifa_flags & IFF_UP) != 0 && (ifa.ifa_flags & IFF_LOOPBACK) == 0;
+}
+
+} // namespace detail
+
 /**
  * @brief 尝试找一个本机可用的 IP（Linux 平台兜底用，例如 backend_id 未配置时）
  *
@@ -361,20 +403,11 @@ inline std::string TryFindLinuxFirstIp()
         return std::string();
     }
 
-    std::string firstIpv4;
-    std::string eth0Ipv4;
-    std::string firstIpv6;
-    std::string eth0Ipv6;
+    detail::InterfaceAddressChoice ipv4;
+    detail::InterfaceAddressChoice ipv6;
 
     for (auto *ifa = ifap; ifa != nullptr; ifa = ifa->ifa_next) {
-        if (ifa->ifa_addr == nullptr) {
-            continue;
-        }
-        const int family = ifa->ifa_addr->sa_family;
-        if (family != AF_INET && family != AF_INET6) {
-            continue;
-        }
-        if ((ifa->ifa_flags & IFF_UP) == 0 || (ifa->ifa_flags & IFF_LOOPBACK) != 0) {
+        if (!detail::IsUsableInterface(*ifa)) {
             continue;
         }
         const std::string devName = (ifa->ifa_name != nullptr) ? ifa->ifa_name : "";
@@ -383,47 +416,14 @@ inline std::string TryFindLinuxFirstIp()
         }
 
         char buf[INET6_ADDRSTRLEN] = {0};
-        if (family == AF_INET) {
-            auto *addr4 = reinterpret_cast<struct sockaddr_in *>(ifa->ifa_addr);
-            if (inet_ntop(AF_INET, &addr4->sin_addr, buf, sizeof(buf)) == nullptr) {
-                continue;
-            }
-            if (firstIpv4.empty()) {
-                firstIpv4 = buf;
-            }
-            if (eth0Ipv4.empty() && devName == "eth0") {
-                eth0Ipv4 = buf;
-            }
-            continue;
-        }
-
-        auto *addr6 = reinterpret_cast<struct sockaddr_in6 *>(ifa->ifa_addr);
-        const struct in6_addr *in6 = &addr6->sin6_addr;
-        if (IN6_IS_ADDR_LINKLOCAL(in6) || IN6_IS_ADDR_LOOPBACK(in6) || IN6_IS_ADDR_UNSPECIFIED(in6)) {
-            continue;
-        }
-        if (inet_ntop(AF_INET6, in6, buf, sizeof(buf)) == nullptr) {
-            continue;
-        }
-        if (firstIpv6.empty()) {
-            firstIpv6 = buf;
-        }
-        if (eth0Ipv6.empty() && devName == "eth0") {
-            eth0Ipv6 = buf;
+        if (detail::FormatInterfaceAddress(*ifa->ifa_addr, buf)) {
+            auto &choice = ifa->ifa_addr->sa_family == AF_INET ? ipv4 : ipv6;
+            choice.Record(devName, buf);
         }
     }
     freeifaddrs(ifap);
 
-    if (!eth0Ipv4.empty()) {
-        return eth0Ipv4;
-    }
-    if (!firstIpv4.empty()) {
-        return firstIpv4;
-    }
-    if (!eth0Ipv6.empty()) {
-        return eth0Ipv6;
-    }
-    return firstIpv6;
+    return ipv4.address.empty() ? ipv6.address : ipv4.address;
 }
 
 } // namespace mmc

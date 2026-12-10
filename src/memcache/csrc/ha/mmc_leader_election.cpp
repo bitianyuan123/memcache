@@ -122,6 +122,14 @@ void MmcMetaServiceLeaderElection::ElectionLoop()
     }
 }
 
+void MmcMetaServiceLeaderElection::UpdateFollowerSnapshot(const std::string &currentLeader)
+{
+    const bool hasLeader = currentLeader != kNoLeaderName;
+    std::lock_guard<std::mutex> guard(mutex_);
+    UpdateHaSnapshotStateLocked(hasLeader, hasLeader ? kHaStateStandby : kHaStateStarting,
+                                hasLeader ? currentLeader : std::string());
+}
+
 void MmcMetaServiceLeaderElection::CheckLeaderStatus()
 {
     pybind11::object leaderResult = leaderElection_.attr("check_leader_status")();
@@ -136,40 +144,32 @@ void MmcMetaServiceLeaderElection::CheckLeaderStatus()
             this->isLeader_ = true;
             OnStartLeading();
         }
+        return;
+    }
+    if (this->isLeader_) {
+        UpdateFollowerSnapshot(currentLeader);
+        MMC_LOG_TRACE("Pod " << this->podName_ << " became a backup");
+        this->isLeader_ = false;
+        OnStopLeading();
+        return;
+    }
+
+    pybind11::object result = leaderElection_.attr("update_lease")(false);
+    bool success = result.cast<bool>();
+    if (success) {
+        {
+            std::lock_guard<std::mutex> guard(mutex_);
+            UpdateHaSnapshotStateLocked(true, kHaStateServing, podName_);
+        }
+        MMC_LOG_TRACE("Pod " << this->podName_ << " became the leader");
+        this->isLeader_ = true;
+        OnStartLeading();
     } else {
-        if (this->isLeader_) {
-            {
-                std::lock_guard<std::mutex> guard(mutex_);
-                UpdateHaSnapshotStateLocked(currentLeader != kNoLeaderName,
-                                            currentLeader != kNoLeaderName ? kHaStateStandby : kHaStateStarting,
-                                            currentLeader != kNoLeaderName ? currentLeader : std::string());
-            }
-            MMC_LOG_TRACE("Pod " << this->podName_ << " became a backup");
+        UpdateFollowerSnapshot(currentLeader);
+        if (currentLeader != kNoLeaderName) {
+            MMC_LOG_DEBUG("Pod " << this->podName_ << " is a backup");
             this->isLeader_ = false;
             OnStopLeading();
-        } else {
-            pybind11::object result = leaderElection_.attr("update_lease")(false);
-            bool success = result.cast<bool>();
-            if (success) {
-                {
-                    std::lock_guard<std::mutex> guard(mutex_);
-                    UpdateHaSnapshotStateLocked(true, kHaStateServing, podName_);
-                }
-                MMC_LOG_TRACE("Pod " << this->podName_ << " became the leader");
-                this->isLeader_ = true;
-                OnStartLeading();
-            } else if (currentLeader != kNoLeaderName) {
-                {
-                    std::lock_guard<std::mutex> guard(mutex_);
-                    UpdateHaSnapshotStateLocked(true, kHaStateStandby, currentLeader);
-                }
-                MMC_LOG_DEBUG("Pod " << this->podName_ << " is a backup");
-                this->isLeader_ = false;
-                OnStopLeading();
-            } else {
-                std::lock_guard<std::mutex> guard(mutex_);
-                UpdateHaSnapshotStateLocked(false, kHaStateStarting, {});
-            }
         }
     }
 }

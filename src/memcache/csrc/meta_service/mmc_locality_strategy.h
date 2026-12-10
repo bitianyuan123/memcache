@@ -111,19 +111,10 @@ public:
             if (IsRankExcluded(rank, excludeRanks, drainingFlags, unavailableFlags)) {
                 continue;
             }
-            MmcLocation location{};
-            location.mediaType_ = static_cast<MediaType>(allocReq.mediaType_);
-            location.rank_ = rank;
-            auto it = allocators.find(location);
-            if (it == allocators.end()) {
-                MMC_LOG_DEBUG("AssignByRankOrder: allocator not found, rank:" << rank << ", mediaType:"
-                                                                              << location.mediaType_ << ".");
-                continue;
-            }
-            MmcMemBlobPtr blob = it->second->Alloc(allocReq.blobSize_);
+            MmcMemBlobPtr blob = AllocPreferredRank(allocators, allocReq, rank);
             if (blob != nullptr) {
                 MMC_LOG_DEBUG("AssignByRankOrder: blob[" << allocatedCount << "] allocated on rank=" << rank
-                                                         << ", mediaType=" << location.mediaType_
+                                                         << ", mediaType=" << allocReq.mediaType_
                                                          << ", blobSize=" << allocReq.blobSize_ << ".");
                 excludeRanks.insert(rank);
                 blobs.push_back(blob);
@@ -198,14 +189,9 @@ public:
             MMC_LOG_ERROR("Cannot allocate blob, allocators empty");
             return MMC_ERROR;
         }
-        MmcLocation lowerBound;
-        MmcLocation upperBound;
-        lowerBound.mediaType_ = static_cast<MediaType>(allocReq.mediaType_);
-        lowerBound.rank_ = std::numeric_limits<uint32_t>::min();
-        upperBound.mediaType_ = static_cast<MediaType>(allocReq.mediaType_);
-        upperBound.rank_ = std::numeric_limits<uint32_t>::max();
-        auto first = allocators.lower_bound(lowerBound);
-        auto last = allocators.upper_bound(upperBound);
+        const auto media = static_cast<MediaType>(allocReq.mediaType_);
+        const auto first = allocators.lower_bound(MmcLocation{std::numeric_limits<uint32_t>::min(), media});
+        const auto last = allocators.upper_bound(MmcLocation{std::numeric_limits<uint32_t>::max(), media});
         const size_t numCandidates = static_cast<size_t>(std::distance(first, last));
         if (numCandidates == 0) {
             MMC_LOG_ERROR("No allocators found for media type: " << allocReq.mediaType_);
@@ -217,14 +203,7 @@ public:
                                                                    << ", available: " << numCandidates);
             return MMC_ERROR;
         }
-        std::vector<size_t> indices;
-        indices.reserve(numCandidates);
-        for (size_t i = 0; i < numCandidates; ++i) {
-            indices.push_back(i);
-        }
-        std::random_device rd;
-        std::mt19937 rng(rd());
-        std::shuffle(indices.begin(), indices.end(), rng);
+        const auto indices = ShuffledIndices(numCandidates);
         size_t allocatedCount = 0;
         for (size_t i = 0; i < numCandidates; ++i) {
             auto it = first;
@@ -247,6 +226,35 @@ public:
             return MMC_NOT_ENOUGH_MEMORY; // 候选数量够而空间不足：容量性失败，可重试
         }
         return MMC_OK;
+    }
+
+private:
+    static std::vector<size_t> ShuffledIndices(size_t numCandidates)
+    {
+        std::vector<size_t> indices;
+        indices.reserve(numCandidates);
+        for (size_t i = 0; i < numCandidates; ++i) {
+            indices.push_back(i);
+        }
+        std::random_device rd;
+        std::mt19937 rng(rd());
+        std::shuffle(indices.begin(), indices.end(), rng);
+        return indices;
+    }
+
+    static MmcMemBlobPtr AllocPreferredRank(const MmcAllocators &allocators, const AllocOptions &allocReq,
+                                            uint32_t rank)
+    {
+        MmcLocation location{};
+        location.mediaType_ = static_cast<MediaType>(allocReq.mediaType_);
+        location.rank_ = rank;
+        auto it = allocators.find(location);
+        if (it == allocators.end()) {
+            MMC_LOG_DEBUG("AssignByRankOrder: allocator not found, rank:" << rank << ", mediaType:"
+                                                                          << location.mediaType_ << ".");
+            return nullptr;
+        }
+        return it->second->Alloc(allocReq.blobSize_);
     }
 };
 

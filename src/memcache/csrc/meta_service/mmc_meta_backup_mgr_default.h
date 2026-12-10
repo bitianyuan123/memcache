@@ -35,6 +35,9 @@
 namespace ock {
 namespace mmc {
 
+struct MetaReplicateRequest;
+struct Response;
+
 constexpr int META_BACKUP_POOL_BASE = 32;
 
 struct MetaBackUpOperate {
@@ -177,6 +180,16 @@ public:
     }
 
 private:
+    bool AcquireBackupSession(const MetaBackUpOperate &entry, std::string &sessionId,
+                              std::vector<BackupReadLease> &leases);
+
+    void TakePendingBackups(std::map<uint32_t, std::vector<MetaBackUpOperate>> &rankGroups);
+    void BuildBackupRequest(std::vector<MetaBackUpOperate> &entries, MetaReplicateRequest &request,
+                            std::vector<BackupReadLease> &leases);
+    void CollectFlushedBlob(uint32_t rank, const MetaReplicateRequest &request, size_t i, Result result,
+                            std::vector<std::pair<std::string, MmcMemBlobDesc>> &flushedBlobs);
+    void CompleteBackup(uint32_t rank, const MetaReplicateRequest &request, const Response &response);
+
     void SendBackup2Local();
     void SendBackupForRank(uint32_t rank, std::vector<MetaBackUpOperate> &entries);
     void FinishBackupForRank(uint32_t rank);

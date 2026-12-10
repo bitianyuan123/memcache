@@ -114,6 +114,7 @@ private:
     void WorkerLoop();
     void MoveBatchLocked(std::vector<PendingEvent> &batch);
     void PublishBatch(const std::vector<PendingEvent> &batch);
+    void RecordPublishedEvent(const KvEvent &event);
     void PublishEvents(const std::vector<KvEvent> &events);
     KvEvent BuildEvent(const PendingEvent &pending);
     uint64_t NextEventId(const std::string &medium, const std::string &backendId);

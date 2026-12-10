@@ -79,18 +79,13 @@ public:
         }
         --it;
 
-        // 如果当前区间甚至不覆盖 addr → 失败
-        if (!(it->first <= addr && addr < it->second.first)) {
-            return nullptr;
-        }
-
         // 记录第一个区间的 value，作为基准
         V *common_value = &(it->second.second);
 
         // 从 addr 开始检查，直到覆盖到 end
         uint64_t covered_up_to = addr;
 
-        while (covered_up_to < end) {
+        while (it != intervals_.end() && covered_up_to < end) {
             // 当前区间必须包含 covered_up_to
             if (!(it->first <= covered_up_to && covered_up_to < it->second.first)) {
                 return nullptr; // 有空洞
@@ -106,15 +101,9 @@ public:
 
             // 移动到下一个区间
             ++it;
-
-            // 如果已经到达 map 末尾，但还没覆盖完 → 有空洞
-            if (it == intervals_.end()) {
-                return (covered_up_to >= end) ? common_value : nullptr;
-            }
         }
 
-        // 如果走完循环，covered_up_to >= end，且所有 value 相同
-        return common_value;
+        return covered_up_to >= end ? common_value : nullptr;
     }
 
     // 1. 完整区间刪除：必須完全匹配某个已存在的 [start, start+size)

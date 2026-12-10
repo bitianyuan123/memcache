@@ -189,6 +189,33 @@ local_config create_default_local_config()
     return cfg;
 }
 
+static void AppendLocalTlsConfig(std::ostringstream &oss, const local_config &config)
+{
+    oss << "  tls_enable: " << (config.tls_enable ? "true" : "false") << "\n";
+    oss << "  tls_ca_path: " << config.tls_ca_path << "\n";
+    oss << "  tls_ca_crl_path: " << config.tls_ca_crl_path << "\n";
+    oss << "  tls_cert_path: " << config.tls_cert_path << "\n";
+    oss << "  tls_key_path: " << config.tls_key_path << "\n";
+    oss << "  tls_key_pass_path: " << config.tls_key_pass_path << "\n";
+    oss << "  tls_package_path: " << config.tls_package_path << "\n";
+    oss << "  tls_decrypter_path: " << config.tls_decrypter_path << "\n";
+    oss << "  config_store_tls_enable: " << (config.config_store_tls_enable ? "true" : "false") << "\n";
+    oss << "  config_store_tls_ca_path: " << config.config_store_tls_ca_path << "\n";
+    oss << "  config_store_tls_ca_crl_path: " << config.config_store_tls_ca_crl_path << "\n";
+    oss << "  config_store_tls_cert_path: " << config.config_store_tls_cert_path << "\n";
+    oss << "  config_store_tls_key_path: " << config.config_store_tls_key_path << "\n";
+    oss << "  config_store_tls_key_pass_path: " << config.config_store_tls_key_pass_path << "\n";
+    oss << "  config_store_tls_package_path: " << config.config_store_tls_package_path << "\n";
+    oss << "  config_store_tls_decrypter_path: " << config.config_store_tls_decrypter_path << "\n";
+    oss << "  hcom_tls_enable: " << (config.hcom_tls_enable ? "true" : "false") << "\n";
+    oss << "  hcom_tls_ca_path: " << config.hcom_tls_ca_path << "\n";
+    oss << "  hcom_tls_ca_crl_path: " << config.hcom_tls_ca_crl_path << "\n";
+    oss << "  hcom_tls_cert_path: " << config.hcom_tls_cert_path << "\n";
+    oss << "  hcom_tls_key_path: " << config.hcom_tls_key_path << "\n";
+    oss << "  hcom_tls_key_pass_path: " << config.hcom_tls_key_pass_path << "\n";
+    oss << "  hcom_tls_decrypter_path: " << config.hcom_tls_decrypter_path << "\n";
+}
+
 std::string local_config_to_string(const local_config &config)
 {
     std::ostringstream oss;
@@ -215,29 +242,7 @@ std::string local_config_to_string(const local_config &config)
     oss << "  write_thread_pool_size: " << config.write_thread_pool_size << "\n";
     oss << "  aggregate_io: " << (config.aggregate_io ? "true" : "false") << "\n";
     oss << "  aggregate_num: " << config.aggregate_num << "\n";
-    oss << "  tls_enable: " << (config.tls_enable ? "true" : "false") << "\n";
-    oss << "  tls_ca_path: " << config.tls_ca_path << "\n";
-    oss << "  tls_ca_crl_path: " << config.tls_ca_crl_path << "\n";
-    oss << "  tls_cert_path: " << config.tls_cert_path << "\n";
-    oss << "  tls_key_path: " << config.tls_key_path << "\n";
-    oss << "  tls_key_pass_path: " << config.tls_key_pass_path << "\n";
-    oss << "  tls_package_path: " << config.tls_package_path << "\n";
-    oss << "  tls_decrypter_path: " << config.tls_decrypter_path << "\n";
-    oss << "  config_store_tls_enable: " << (config.config_store_tls_enable ? "true" : "false") << "\n";
-    oss << "  config_store_tls_ca_path: " << config.config_store_tls_ca_path << "\n";
-    oss << "  config_store_tls_ca_crl_path: " << config.config_store_tls_ca_crl_path << "\n";
-    oss << "  config_store_tls_cert_path: " << config.config_store_tls_cert_path << "\n";
-    oss << "  config_store_tls_key_path: " << config.config_store_tls_key_path << "\n";
-    oss << "  config_store_tls_key_pass_path: " << config.config_store_tls_key_pass_path << "\n";
-    oss << "  config_store_tls_package_path: " << config.config_store_tls_package_path << "\n";
-    oss << "  config_store_tls_decrypter_path: " << config.config_store_tls_decrypter_path << "\n";
-    oss << "  hcom_tls_enable: " << (config.hcom_tls_enable ? "true" : "false") << "\n";
-    oss << "  hcom_tls_ca_path: " << config.hcom_tls_ca_path << "\n";
-    oss << "  hcom_tls_ca_crl_path: " << config.hcom_tls_ca_crl_path << "\n";
-    oss << "  hcom_tls_cert_path: " << config.hcom_tls_cert_path << "\n";
-    oss << "  hcom_tls_key_path: " << config.hcom_tls_key_path << "\n";
-    oss << "  hcom_tls_key_pass_path: " << config.hcom_tls_key_pass_path << "\n";
-    oss << "  hcom_tls_decrypter_path: " << config.hcom_tls_decrypter_path << "\n";
+    AppendLocalTlsConfig(oss, config);
     oss << "  dynamic_config_enable: " << (config.dynamic_config_enable ? "true" : "false") << "\n";
     oss << "  dynamic_config_interval: " << config.dynamic_config_interval << "\n";
     oss << "}";

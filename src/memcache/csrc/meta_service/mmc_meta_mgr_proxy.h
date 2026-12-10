@@ -289,6 +289,14 @@ public:
     }
 
 private:
+    void CheckBatchAllocWatermarks(const BatchAllocRequest &req);
+    void AddBatchLeases(const BatchUpdateLeaseRequest &req, BatchUpdateLeaseResponse &resp);
+    void FillBatchGetEntry(const BatchGetRequest &req, size_t i, MmcMemMetaDesc &objMeta, BatchAllocResponse &resp);
+    void LookupMissingKeys(const BatchIsExistRequest &req, BatchIsExistResponse &resp);
+    Result QueryStorage(const QueryRequest &req, QueryResponse &resp);
+    void BatchQueryStorage(const BatchQueryRequest &req, const std::vector<size_t> &missingIndexes,
+                           std::vector<Result> &results, std::vector<MemObjQueryInfo> &queryInfos);
+
     // Increments exactly one terminal result counter for a single operation: MMC_OK -> success, MMC_UNMATCHED_KEY ->
     // not_found, other errors including MMC_DUPLICATED_OBJECT -> failure.
     static void IncrementResultCounter(MmcMetaMetricManager &metricManager, RestMetricType type, Result ret,

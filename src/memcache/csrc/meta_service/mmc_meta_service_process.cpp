@@ -62,23 +62,22 @@ int MmcMetaServiceProcess::MainForExecutable()
     return MainForPython();
 }
 
-int MmcMetaServiceProcess::MainForPython()
+void MmcMetaServiceProcess::WaitForExitSignal()
 {
-    g_processExitRequested = 0;
-    g_receivedExitSignal = 0;
-
-    if (CheckIsRunning()) {
-        std::cerr << "Error, meta service is already running." << std::endl;
-        return -1;
-    }
-
-    if (!isSetupConfig_) {
-        if (LoadConfig() != 0) {
-            std::cerr << "Error, failed to load config." << std::endl;
-            return -1;
+    while (g_processExitRequested == 0) {
+        std::this_thread::sleep_for(PROCESS_EXIT_POLL_INTERVAL);
+        if (config_.haEnable && leaderElection_ != nullptr && metaService_ != nullptr) {
+            const std::string role = leaderElection_->GetSnapshot().role;
+            const bool isLeader = role == "leader";
+            const bool shouldPublish = isLeader || role == "unknown";
+            metaService_->SetPeriodicEvictActive(isLeader);
+            metaService_->SetPublishActive(shouldPublish);
         }
     }
+}
 
+int MmcMetaServiceProcess::InitDiagnostics()
+{
     RegisterSignal();
     RegisterFatalSignal();
 
@@ -100,7 +99,11 @@ int MmcMetaServiceProcess::MainForPython()
     if (reopenRet != MMC_OK) {
         MMC_LOG_ERROR("Failed to register log reopen periodic task, ret: " << reopenRet);
     }
+    return 0;
+}
 
+int MmcMetaServiceProcess::StartLeaderElection()
+{
     if (config_.haEnable) {
         bool etcdHaMode = (std::string(config_.configStoreURL).find("etcd://") == 0);
         if (!etcdHaMode) {
@@ -112,6 +115,33 @@ int MmcMetaServiceProcess::MainForPython()
                 return -1;
             }
         }
+    }
+    return 0;
+}
+
+int MmcMetaServiceProcess::MainForPython()
+{
+    g_processExitRequested = 0;
+    g_receivedExitSignal = 0;
+
+    if (CheckIsRunning()) {
+        std::cerr << "Error, meta service is already running." << std::endl;
+        return -1;
+    }
+
+    if (!isSetupConfig_) {
+        if (LoadConfig() != 0) {
+            std::cerr << "Error, failed to load config." << std::endl;
+            return -1;
+        }
+    }
+
+    if (InitDiagnostics() != 0) {
+        return -1;
+    }
+
+    if (StartLeaderElection() != 0) {
+        return -1;
     }
 
     metaService_ = new (std::nothrow) MmcMetaService("meta_service");
@@ -131,16 +161,7 @@ int MmcMetaServiceProcess::MainForPython()
 
     MMC_AUDIT_LOG("Meta Service launched successfully");
     std::cout << "Meta Service launched successfully" << std::endl;
-    while (g_processExitRequested == 0) {
-        std::this_thread::sleep_for(PROCESS_EXIT_POLL_INTERVAL);
-        if (config_.haEnable && leaderElection_ != nullptr && metaService_ != nullptr) {
-            const std::string role = leaderElection_->GetSnapshot().role;
-            const bool isLeader = role == "leader";
-            const bool shouldPublish = isLeader || role == "unknown";
-            metaService_->SetPeriodicEvictActive(isLeader);
-            metaService_->SetPublishActive(shouldPublish);
-        }
-    }
+    WaitForExitSignal();
 
     std::cout << "Received exit signal[" << g_receivedExitSignal << "]" << std::endl;
     Exit();

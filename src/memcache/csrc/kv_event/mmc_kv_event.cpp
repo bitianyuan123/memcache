@@ -47,46 +47,59 @@ std::string ExtractModelNameFromObjectKey(const std::string &objectKey)
     return (pos == std::string::npos) ? objectKey : objectKey.substr(0, pos);
 }
 
+// GVA object keys append a decimal rank after the full block hash.
+static std::optional<std::string> ExtractRankedBlockHash(const std::string &objectKey, size_t rankSeparator)
+{
+    constexpr size_t BLOCK_HASH_HEX_LENGTH = 64;
+    if (rankSeparator == std::string::npos || rankSeparator == 0) {
+        return std::nullopt;
+    }
+    const auto hashSeparator = objectKey.rfind('@', rankSeparator - 1);
+    if (hashSeparator == std::string::npos || rankSeparator - hashSeparator - 1 != BLOCK_HASH_HEX_LENGTH) {
+        return std::nullopt;
+    }
+    const auto rankStart = rankSeparator + 1;
+    if (rankStart == objectKey.size() || objectKey.find_first_not_of("0123456789", rankStart) != std::string::npos) {
+        return std::nullopt;
+    }
+    auto hash = objectKey.substr(hashSeparator + 1, BLOCK_HASH_HEX_LENGTH);
+    if (hash.find_first_not_of("0123456789abcdefABCDEF") != std::string::npos) {
+        return std::nullopt;
+    }
+    return hash;
+}
+
+static std::optional<std::string> ParseHexToken(std::string token)
+{
+    constexpr size_t HEX_PREFIX_LENGTH = 2;
+    if (token.compare(0, HEX_PREFIX_LENGTH, "0x") == 0 || token.compare(0, HEX_PREFIX_LENGTH, "0X") == 0) {
+        token.erase(0, HEX_PREFIX_LENGTH);
+    }
+    if (token.empty() || token.find_first_not_of("0123456789abcdefABCDEF") != std::string::npos) {
+        return std::nullopt;
+    }
+    return token;
+}
+
 std::optional<std::string> ExtractBlockHashFromObjectKey(const std::string &objectKey)
 {
     if (objectKey.empty() || objectKey.find("@partial@") != std::string::npos) {
         return std::nullopt;
     }
-    constexpr size_t blockHashHexLength = 64;
-    constexpr size_t separatorLength = 1;
     const auto pos = objectKey.rfind('@');
-    if (pos != std::string::npos && pos > 0) {
-        const auto previous = objectKey.rfind('@', pos - separatorLength);
-        if (previous != std::string::npos) {
-            const auto hash = objectKey.substr(previous + separatorLength, pos - previous - separatorLength);
-            const auto rank = objectKey.substr(pos + separatorLength);
-            // GVA object keys append a decimal rank after the full block hash.
-            if (hash.size() == blockHashHexLength &&
-                hash.find_first_not_of("0123456789abcdefABCDEF") == std::string::npos && !rank.empty() &&
-                rank.find_first_not_of("0123456789") == std::string::npos) {
-                return hash;
-            }
-        }
+    if (auto rankedHash = ExtractRankedBlockHash(objectKey, pos)) {
+        return rankedHash;
     }
-    std::string tail = (pos == std::string::npos) ? objectKey : objectKey.substr(pos + 1);
-    if (tail.size() >= 2 && tail[0] == '0' && (tail[1] == 'x' || tail[1] == 'X')) {
-        tail = tail.substr(2);
-    }
-    if (tail.empty() || tail.find_first_not_of("0123456789abcdefABCDEF") != std::string::npos) {
-        return std::nullopt;
-    }
-    return tail;
+    return ParseHexToken(pos == std::string::npos ? objectKey : objectKey.substr(pos + 1));
 }
 
 std::optional<uint64_t> BlockHashHexToU64(const std::string &hashHex)
 {
-    std::string hex = hashHex;
-    if (hex.size() >= 2 && hex[0] == '0' && (hex[1] == 'x' || hex[1] == 'X')) {
-        hex = hex.substr(2);
-    }
-    if (hex.empty() || hex.find_first_not_of("0123456789abcdefABCDEF") != std::string::npos) {
+    auto parsed = ParseHexToken(hashHex);
+    if (!parsed.has_value()) {
         return std::nullopt;
     }
+    auto &hex = parsed.value();
     const std::size_t kU64HexLen = 16;
     if (hex.size() > kU64HexLen) {
         hex = hex.substr(hex.size() - kU64HexLen);

@@ -120,6 +120,10 @@ public:
 
 protected:
     Result ValidateAndAddAllocation(uint64_t offset, uint64_t size, uint64_t allocSize = 0);
+    void RecordMaxAlignedSize(uint64_t alignedSize);
+    void AddFreeRange(uint64_t offset, uint64_t size);
+    Result ValidateRelease(const MmcMemBlobPtr &blob, uint64_t alignedSize) const;
+    Result RemoveAllocatedRange(uint64_t offset, uint64_t size, uint64_t alignedSize);
 
 protected:
     const uint32_t rank_;       /* rank id of the space */

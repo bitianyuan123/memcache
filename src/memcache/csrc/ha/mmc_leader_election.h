@@ -54,6 +54,7 @@ private:
     void UpdateHaSnapshotStateLocked(bool leaderPresent, const std::string &haState,
                                      const std::string &currentLeaderName);
     void ElectionLoop();
+    void UpdateFollowerSnapshot(const std::string &currentLeader);
     void CheckLeaderStatus();
     void RenewLoop();
     void OnStartLeading();

@@ -17,6 +17,7 @@
 #include <chrono>
 #include <cstdint>
 #include <functional>
+#include <future>
 #include <list>
 #include <map>
 #include <mutex>
@@ -888,6 +889,15 @@ public:
     }
 
 private:
+    Result RetryFragmentedAlloc(const std::string &key, const AllocOptions &allocOpt, Result ret,
+                                std::vector<MmcMemBlobPtr> &blobs);
+    Result GrantAllocLeases(const MmcMemObjMetaPtr &tempMetaObj, const std::vector<MmcMemBlobPtr> &blobs,
+                            uint64_t operateId, uint64_t leaseTtlMs);
+    Result PublishAllocatedBlobs(const MmcMemObjMetaPtr &tempMetaObj, std::vector<MmcMemBlobPtr> &blobs);
+    Result AllocateWritableBlobs(const std::string &key, const AllocOptions &allocOpt,
+                                 std::vector<MmcMemBlobPtr> &blobs);
+    Result RemoveFailedWrite(const std::string &key, const MmcLocation &loc);
+
     Result AllocWithNodeFallback(const AllocOptions &options, std::vector<MmcMemBlobPtr> &blobs);
 
     Result ExistKeyCore(const std::string &key, MmcMemObjMetaPtr &memObj, MmcMemBlobPtr &upperBlob,
@@ -898,8 +908,16 @@ private:
     Result TryRewarmForGet(const std::string &key, uint64_t operateId, const MmcMemObjMetaPtr &memObj,
                            MmcMemBlobPtr &lowerBlob, std::unique_lock<std::mutex> &guard, MmcMemBlobPtr &selectedBlob);
 
+    Result AllocCopyDestination(const std::string &key, const MmcMemBlobDesc &srcBlob, const MmcLocation &dstLoc,
+                                MmcMemBlobPtr &blob);
+
     Result CopyBlob(const std::string &key, const MmcMemObjMetaPtr &objMeta, const MmcMemBlobDesc &srcBlob,
                     const MmcLocation &dstLoc);
+
+    void RollbackMountedLocations(const std::vector<MmcLocation> &locs, size_t mounted);
+    bool ShouldRestoreSessions(const StorageOptions &storageOptions) const;
+    bool MergeRebuiltBlob(const std::string &key, const MmcMemBlobPtr &blobPtr);
+    Result RebuildBlob(const std::string &key, const MmcMemBlobDesc &desc, const SessionRebuildHints &sessionIds);
 
     Result RebuildMeta(std::vector<std::pair<std::string, MmcMemBlobDesc>> &blobList,
                        const SessionRebuildHints &sessionIds = {});
@@ -912,7 +930,7 @@ private:
      * 所有进入容器的 MmcMemObjMeta 必须经此创建，否则其 blob 不进索引，
      * 断链清理将退化为全表扫描兜底路径。
      */
-    MmcMemObjMetaPtr NewMemObjMeta(const std::string &key);
+    MmcMemObjMetaPtr NewMemObjMeta(const std::string &key, const std::string &sessionId = {});
 
     /**
      * @brief 沿 (rank, media) 反向索引链 drain，代价 O(该 rank 的 blob 数)。
@@ -1238,6 +1256,25 @@ private:
      */
     Result ClassifyStorageMisses(GetByRankContext &context);
 
+    std::vector<std::future<void>> SubmitRewarmGroups(GetByRankContext &context, bool attachReadLease);
+    void PublishPendingRewarm(size_t index, const MmcMemObjMetaPtr &memObj, std::vector<MmcMemBlobPtr> &newBlobs,
+                              GetByRankContext &context);
+    void FinalizeRolledBackBlobs(const std::string &key, const MmcMemObjMetaPtr &memObj,
+                                 std::vector<MmcMemBlobPtr> &blobs, std::unique_lock<std::mutex> &guard);
+    struct PreparedRewarm {
+        MmcMemBlobPtr src;
+        MmcMemBlobPtr dst;
+        MmcMemBlobDesc srcDesc;
+        MmcMemBlobDesc dstDesc;
+        bool copied = false;
+    };
+    bool PrepareRankRewarm(uint32_t rank, size_t index, const RewarmGroupContext &context, PreparedRewarm &item);
+    void FinishRankRewarm(size_t index, const RewarmGroupContext &context, const PreparedRewarm &item,
+                          const RewarmCtx &ctx, bool attachReadLease);
+    void RunQueuedPrefetch(const std::vector<std::string> &keys, const std::vector<uint64_t> &sizes,
+                           const std::vector<StorageObjectInfo> &storageInfos);
+    bool ClassifyExistingRewarm(size_t index, GetByRankContext &context);
+
     void RewarmRankGroup(uint32_t rank, const std::vector<size_t> &indices, const RewarmGroupContext &context,
                          bool attachReadLease = true);
 
@@ -1277,6 +1314,12 @@ private:
     std::string SelectTargetBackendForRank(uint32_t callerRank);
 
 private:
+    bool TryAcquireDrainEviction(const MmcDrainStats &stats);
+    void RemoveBackendRankLocked(const std::string &backendId, uint32_t rank);
+    void AddBackendRankLocked(const std::string &backendId, const std::string &role, uint32_t rank);
+    void ReleaseDrainCandidate(const std::string &key, MediaType media, const std::unordered_set<uint32_t> &ranks,
+                               std::unordered_set<std::string> &releasedKeys, DrainEvictionResult &released);
+
     static constexpr uint32_t kEvictThresholdShift = 16;
 
     static constexpr uint32_t PackEvictThresholds(uint16_t high, uint16_t low)

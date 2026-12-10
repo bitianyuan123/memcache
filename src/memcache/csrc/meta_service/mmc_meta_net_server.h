@@ -52,6 +52,8 @@ public:
     bool IsSameNode(uint32_t rankA, uint32_t rankB) const;
 
 private:
+    void RegisterRequestHandlers(const NetEnginePtr &server);
+
     std::string GetNodeIp(uint32_t rank) const;
 
     Result HandleNewLink(const NetLinkPtr &link);

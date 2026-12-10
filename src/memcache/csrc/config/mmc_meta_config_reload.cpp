@@ -89,6 +89,43 @@ static void ApplyDefragEvictThreshold(KVParser &kvParser, mmc_meta_service_confi
     }
 }
 
+static bool ApplyMetaTuning(MmcMetaService &metaService, const mmc_meta_service_config_t &current,
+                            const mmc_meta_service_config_t &newMetaConfig)
+{
+    const bool paramsChanged = newMetaConfig.leaseTtlMs != current.leaseTtlMs ||
+                               newMetaConfig.evictThresholdHigh != current.evictThresholdHigh ||
+                               newMetaConfig.evictThresholdLow != current.evictThresholdLow;
+    bool paramsApplied = paramsChanged;
+    if (paramsChanged && metaService.UpdateConfig(newMetaConfig) != MMC_OK) {
+        MMC_LOG_WARN("Failed to apply meta config hot-reload");
+        paramsApplied = false;
+    }
+
+    const bool defragChanged = newMetaConfig.defragEvictThreshold != current.defragEvictThreshold;
+    bool defragApplied = defragChanged;
+    if (defragChanged && metaService.UpdateDefragEvictThreshold(newMetaConfig.defragEvictThreshold) != MMC_OK) {
+        MMC_LOG_WARN("Failed to apply defrag evict waste percent threshold hot-reload");
+        defragApplied = false;
+    }
+    return paramsApplied || defragApplied;
+}
+
+static bool ReadMetaLogLevel(KVParser &kvParser, mmc_meta_service_config_t &newMetaConfig)
+{
+    std::string logLevelStr;
+    if (kvParser.GetItem(ConfConstant::OCK_MMC_LOG_LEVEL.first, logLevelStr) == MMC_OK) {
+        auto validator = VStrEnum::Create(ConfConstant::OCK_MMC_LOG_LEVEL.first, LOG_LEVEL_ENUM_STR);
+        if (validator == nullptr || !validator->Validate(logLevelStr)) {
+            MMC_LOG_WARN("Invalid log level \"" << logLevelStr << "\"");
+        } else {
+            StringToUpper(logLevelStr);
+            newMetaConfig.logLevel = MmcOutLogger::Instance().GetLogLevel(logLevelStr);
+            return true;
+        }
+    }
+    return false;
+}
+
 bool ReloadMetaConfigFromFile(const std::string &configFilePath, time_t &lastConfigMtime, MmcMetaService *metaService)
 {
     if (metaService == nullptr) {
@@ -110,18 +147,7 @@ bool ReloadMetaConfigFromFile(const std::string &configFilePath, time_t &lastCon
     const mmc_meta_service_config_t &current = metaService->Options();
     mmc_meta_service_config_t newMetaConfig = current;
 
-    bool logLevelSet = false;
-    std::string logLevelStr;
-    if (kvParser.GetItem(ConfConstant::OCK_MMC_LOG_LEVEL.first, logLevelStr) == MMC_OK) {
-        auto validator = VStrEnum::Create(ConfConstant::OCK_MMC_LOG_LEVEL.first, LOG_LEVEL_ENUM_STR);
-        if (validator == nullptr || !validator->Validate(logLevelStr)) {
-            MMC_LOG_WARN("Invalid log level \"" << logLevelStr << "\"");
-        } else {
-            StringToUpper(logLevelStr);
-            newMetaConfig.logLevel = MmcOutLogger::Instance().GetLogLevel(logLevelStr);
-            logLevelSet = true;
-        }
-    }
+    const bool logLevelSet = ReadMetaLogLevel(kvParser, newMetaConfig);
 
     int32_t leaseTtlMs = 0;
     auto leaseValidator =
@@ -136,23 +162,8 @@ bool ReloadMetaConfigFromFile(const std::string &configFilePath, time_t &lastCon
 
     const bool logLevelApplied = logLevelSet && ApplyMetaLogLevelFromConfig(newMetaConfig.logLevel);
 
-    const bool paramsChanged = newMetaConfig.leaseTtlMs != current.leaseTtlMs ||
-                               newMetaConfig.evictThresholdHigh != current.evictThresholdHigh ||
-                               newMetaConfig.evictThresholdLow != current.evictThresholdLow;
-    bool paramsApplied = paramsChanged;
-    if (paramsChanged && metaService->UpdateConfig(newMetaConfig) != MMC_OK) {
-        MMC_LOG_WARN("Failed to apply meta config hot-reload");
-        paramsApplied = false;
-    }
-
-    const bool defragChanged = newMetaConfig.defragEvictThreshold != current.defragEvictThreshold;
-    bool defragApplied = defragChanged;
-    if (defragChanged && metaService->UpdateDefragEvictThreshold(newMetaConfig.defragEvictThreshold) != MMC_OK) {
-        MMC_LOG_WARN("Failed to apply defrag evict waste percent threshold hot-reload");
-        defragApplied = false;
-    }
-
-    return logLevelApplied || paramsApplied || defragApplied;
+    const bool tuningApplied = ApplyMetaTuning(*metaService, current, newMetaConfig);
+    return logLevelApplied || tuningApplied;
 }
 
 } // namespace mmc

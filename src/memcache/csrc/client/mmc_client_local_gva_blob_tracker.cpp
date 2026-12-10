@@ -268,6 +268,27 @@ void LocalGvaBlobTracker::MarkWriteSuccess(const std::string &key)
     info->blob.state_ = READABLE;
 }
 
+static void TraceExpiredBlob(const LocalGvaBlobInfo &info)
+{
+    if (info.operateQueue.empty()) {
+        if (info.blob.state_ == BlobState::ALLOCATED) {
+            TP_TRACE_RECORD(TP_MMC_TRACKER_EVICT_ALLOCATED, 1000ULL, 0);
+        } else if (info.blob.state_ == BlobState::READABLE) {
+            TP_TRACE_RECORD(TP_MMC_TRACKER_EVICT_READABLE, 1000ULL, 0);
+        } else {
+            TP_TRACE_RECORD(TP_MMC_TRACKER_EVICT_NONE, 1000ULL, 0);
+        }
+    } else if (info.IsLeaseExpired(NowMs())) {
+        if (info.blob.state_ == BlobState::ALLOCATED) {
+            TP_TRACE_RECORD(TP_MMC_TRACKER_TIMEOUT_ALLOCATED, 1000ULL, 0);
+        } else if (info.blob.state_ == BlobState::READABLE) {
+            TP_TRACE_RECORD(TP_MMC_TRACKER_TIMEOUT_READABLE, 1000ULL, 0);
+        } else {
+            TP_TRACE_RECORD(TP_MMC_TRACKER_TIMEOUT_NONE, 1000ULL, 0);
+        }
+    }
+}
+
 void LocalGvaBlobTracker::RemoveExpired()
 {
     std::lock_guard<std::mutex> guard(mutex_);
@@ -279,23 +300,7 @@ void LocalGvaBlobTracker::RemoveExpired()
             continue;
         }
         LocalGvaBlobInfoPtr info = *blobInfo;
-        if (info->operateQueue.empty()) {
-            if (info->blob.state_ == BlobState::ALLOCATED) {
-                TP_TRACE_RECORD(TP_MMC_TRACKER_EVICT_ALLOCATED, 1000ULL, 0);
-            } else if (info->blob.state_ == BlobState::READABLE) {
-                TP_TRACE_RECORD(TP_MMC_TRACKER_EVICT_READABLE, 1000ULL, 0);
-            } else {
-                TP_TRACE_RECORD(TP_MMC_TRACKER_EVICT_NONE, 1000ULL, 0);
-            }
-        } else if (info->IsLeaseExpired(NowMs())) {
-            if (info->blob.state_ == BlobState::ALLOCATED) {
-                TP_TRACE_RECORD(TP_MMC_TRACKER_TIMEOUT_ALLOCATED, 1000ULL, 0);
-            } else if (info->blob.state_ == BlobState::READABLE) {
-                TP_TRACE_RECORD(TP_MMC_TRACKER_TIMEOUT_READABLE, 1000ULL, 0);
-            } else {
-                TP_TRACE_RECORD(TP_MMC_TRACKER_TIMEOUT_NONE, 1000ULL, 0);
-            }
-        }
+        TraceExpiredBlob(*info.Get());
         if (info->IsLeaseExpired(NowMs()) || info->operateQueue.empty()) {
             (void)intervals_.RemoveAt(info->blob.gva_);
             it = blobStartByKey_.erase(it);

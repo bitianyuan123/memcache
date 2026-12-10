@@ -22,22 +22,8 @@ namespace mmc {
 std::map<std::string, MmcRef<MmcBmProxy>> MmcBmProxyFactory::instances_;
 std::mutex MmcBmProxyFactory::instanceMutex_;
 
-Result MmcBmProxy::InitBm(const mmc_bm_init_config_t &initConfig, const mmc_bm_create_config_t &createConfig)
+static Result InitSmemBm(const mmc_bm_init_config_t &initConfig)
 {
-    std::lock_guard<std::mutex> lock(mutex_);
-    if (started_ && handle_ != nullptr) {
-        MMC_LOG_TRACE("MmcBmProxy " << name_ << " already init");
-        return MMC_OK;
-    }
-
-    MMC_RETURN_ERROR(MFSmemApi::LoadLibrary(), "Failed to load smem bm library");
-
-    createConfig_ = createConfig;
-    MMC_RETURN_ERROR(MFSmemApi::SmemSetLogLevel(initConfig.logLevel), "Failed to set smem bm log level");
-    if (initConfig.logFunc != nullptr) {
-        MMC_RETURN_ERROR(MFSmemApi::SmemSetExternLogger(initConfig.logFunc), "Failed to set smem bm extern logger");
-    }
-
     smem_bm_config_t config;
     MMC_RETURN_ERROR(MFSmemApi::SmemBmConfigInit(&config), "Failed to init smem bm config");
     config.flags = initConfig.flags;
@@ -55,6 +41,29 @@ Result MmcBmProxy::InitBm(const mmc_bm_init_config_t &initConfig, const mmc_bm_c
         MMC_LOG_ERROR("Failed to init smem bm");
         MFSmemApi::SmemUninit();
         return MMC_ERROR;
+    }
+    return MMC_OK;
+}
+
+Result MmcBmProxy::InitBm(const mmc_bm_init_config_t &initConfig, const mmc_bm_create_config_t &createConfig)
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (started_ && handle_ != nullptr) {
+        MMC_LOG_TRACE("MmcBmProxy " << name_ << " already init");
+        return MMC_OK;
+    }
+
+    MMC_RETURN_ERROR(MFSmemApi::LoadLibrary(), "Failed to load smem bm library");
+
+    createConfig_ = createConfig;
+    MMC_RETURN_ERROR(MFSmemApi::SmemSetLogLevel(initConfig.logLevel), "Failed to set smem bm log level");
+    if (initConfig.logFunc != nullptr) {
+        MMC_RETURN_ERROR(MFSmemApi::SmemSetExternLogger(initConfig.logFunc), "Failed to set smem bm extern logger");
+    }
+
+    const auto initRet = InitSmemBm(initConfig);
+    if (initRet != MMC_OK) {
+        return initRet;
     }
 
     ptracer_config_t ptraceConfig{.tracerType = 1, .dumpFilePath = "/var/log/memfabric_hybrid"};

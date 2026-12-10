@@ -103,6 +103,16 @@ private:
         std::vector<std::string> sessionIds;
     };
 
+    Result StartMetaClient();
+    Result StartStorage(const mmc_local_service_config_t &config);
+    void RegisterMetaHandlers();
+    bool AddBackupForFlush(const MetaReplicateRequest &request, size_t index, const std::string &sessionId,
+                           Result &result);
+    void UpdateConfigStoreUrl(const mmc_local_service_config_t &newServiceConfig);
+
+    bool ApplyBackupOperation(const MetaReplicateRequest &request, size_t index, const std::string &sessionId,
+                              Result &keyResult, std::vector<size_t> &flushTasks);
+
     Result UnregisterBm();
 
     // Start meta net client and connect to the MetaService leader. In etcd HA mode the
@@ -120,10 +130,7 @@ private:
 
     size_t RemoveLocalSsdBackups(const std::vector<std::string> &keys);
 
-    std::vector<size_t> ProcessBackupMetadata(const std::vector<uint32_t> &ops, const std::vector<std::string> &keys,
-                                              const std::vector<MmcMemBlobDesc> &blobs,
-                                              const std::vector<std::string> &sessionIds,
-                                              std::vector<Result> &keyResults);
+    std::vector<size_t> ProcessBackupMetadata(const MetaReplicateRequest &request, std::vector<Result> &keyResults);
 
     void CollectFlushParams(const std::vector<size_t> &indices, const std::vector<std::string> &keys,
                             const std::vector<MmcMemBlobDesc> &blobs, std::vector<Result> &keyResults,

@@ -335,105 +335,8 @@ public:
                 continue;
             }
 
-            constexpr size_t kCensusThreadCount = 4;
-            const size_t shardCount = shards_.size();
-            const size_t threadCount = std::min(kCensusThreadCount, shardCount);
-            const size_t shardsPerThread = (shardCount + threadCount - 1) / threadCount;
-            size_t candidateCount = 0;
-            std::vector<size_t> shardCandidateCounts(shardCount);
-
-            // 统计所有 shard 中这个介质层的 LRU 对象数
-            for (size_t shard = 0; shard < shardCount; ++shard) {
-                shardCandidateCounts[shard] = shards_[shard]->GetEvictionCandidateCount(mediaType);
-                candidateCount += shardCandidateCounts[shard];
-            }
-            if (candidateCount == 0) {
-                continue;
-            }
-
-            const size_t numEvictObjs =
-                std::max(std::min(candidateCount * static_cast<size_t>(nowThreshold - low) / high, candidateCount),
-                         static_cast<size_t>(1));
-
-            constexpr size_t kMinReserveSlack = 64;
-            constexpr size_t kReserveSlackDivisor = 10;
-            // 多拿一些候选，应对候选在执行前失效；
-            const size_t reserveSlack =
-                std::max(kMinReserveSlack, (numEvictObjs + kReserveSlackDivisor - 1) / kReserveSlackDivisor);
-            const size_t reserveCount = std::min(candidateCount, numEvictObjs + reserveSlack);
-
-            const auto coldSequences =
-                CollectGlobalColdSequences(mediaType, reserveCount, shardCandidateCounts, threadCount, shardsPerThread);
-
-            // 确定全局淘汰边界后，再把边界以内的真实 key 候选收集出来
-            std::vector<ShardCandidate> candidates;
-            uint64_t targetCutoff = 0;
-            uint64_t reserveCutoff = 0;
-            bool recoveredFullPopulation = false;
-            if (coldSequences.size() >= numEvictObjs) {
-                targetCutoff = coldSequences[numEvictObjs - 1];
-                reserveCutoff = coldSequences.back();
-                candidates = CollectCandidates(mediaType, reserveCutoff, true, threadCount, shardsPerThread);
-            }
-
-            // 正常候选不够目标数，说明两个阶段之间发生了较严重的并发变化， 重新收集candidate
-            if (candidates.size() < numEvictObjs) {
-                candidates = CollectCandidates(mediaType, std::numeric_limits<uint64_t>::max(), true, threadCount,
-                                               shardsPerThread);
-                recoveredFullPopulation = true;
-            }
-            if (candidates.empty()) {
-                continue;
-            }
-
-            const size_t targetCount = std::min(numEvictObjs, candidates.size());
-            if (recoveredFullPopulation) {
-                // 这是一个很少触发的路径：在 key 物化之前，有界快照已经发生了变化。进入全量重收集之后，candidates 是 当前所有可淘汰对象，要重新计算 targetCutoff
-                auto targetIter = candidates.begin() + (targetCount - 1);
-                std::nth_element(candidates.begin(), targetIter, candidates.end(),
-                                 [](const ShardCandidate &left, const ShardCandidate &right) {
-                                     return left.candidate.accessSequence < right.candidate.accessSequence;
-                                 });
-                targetCutoff = targetIter->candidate.accessSequence;
-            }
-
-            // 两个候选组内部都不要求有序。
-            // 所有 primary candidate 都属于全局目标集合；
-            // 只有当并发变化导致部分 primary candidate 失效时，才会使用 reserve candidate。
-            std::vector<ShardCandidate> primaryCandidates;
-            std::vector<ShardCandidate> reserveCandidates;
-            primaryCandidates.reserve(targetCount);
-            reserveCandidates.reserve(candidates.size() - targetCount);
-            for (auto &candidate : candidates) {
-                if (candidate.candidate.accessSequence <= targetCutoff) {
-                    primaryCandidates.push_back(std::move(candidate));
-                } else {
-                    reserveCandidates.push_back(std::move(candidate));
-                }
-            }
-
-            // 阶段 3：在候选项所属 shard 的锁保护下重新校验。
-            // 从候选收集到真正执行之间，候选项可能已经被提升、删除，或移动到了其他位置。
-            // 如果发生这种情况，就使用 reserve candidate 补足目标数量。
-            size_t evicted = 0;
-            size_t attempted = 0;
-            EvictCandidates(primaryCandidates, targetCount, evicted, attempted, moveFunc, mediaType, yieldInterval,
-                            yieldDurationUs);
-            if (evicted < targetCount) {
-                EvictCandidates(reserveCandidates, targetCount, evicted, attempted, moveFunc, mediaType, yieldInterval,
-                                yieldDurationUs);
-            }
-            if (evicted < targetCount && !recoveredFullPopulation && reserveCount < candidateCount) {
-                // 因为并发 Get/Promote、删除、换介质等，很多候选在真正淘汰时已失效，EvictCandidate 返回 FAIL。主候选和备用候选都试完后，实际淘汰数还没达到 targetCount
-                // 在这条少见的恢复路径中，仍然会扫描剩余候选， 继续尝试淘汰，直到达到 targetCount 或候选耗尽
-                // 但扫描过程会并行执行。
-                auto refillCandidates =
-                    CollectCandidates(mediaType, reserveCutoff, false, threadCount, shardsPerThread);
-                EvictCandidates(refillCandidates, targetCount, evicted, attempted, moveFunc, mediaType, yieldInterval,
-                                yieldDurationUs);
-            }
-            MMC_LOG_INFO("Evicted " << evicted << " keys from " << mediaType << ". Candidate count: " << candidateCount
-                                    << ".");
+            EvictMedia(mediaType, static_cast<uint16_t>(nowThreshold - low), high,
+                       {moveFunc, yieldInterval, yieldDurationUs});
         }
     }
 
@@ -470,6 +373,149 @@ private:
         size_t shard;
         Candidate candidate;
     };
+
+    struct EvictionScan {
+        MediaType mediaType;
+        size_t threadCount;
+        size_t shardsPerThread;
+    };
+
+    struct EvictionBatch {
+        std::vector<ShardCandidate> primary;
+        std::vector<ShardCandidate> reserve;
+        size_t targetCount = 0;
+        uint64_t reserveCutoff = 0;
+        bool recoveredFullPopulation = false;
+    };
+
+    struct EvictionAction {
+        const std::function<EvictResult(const Key &, const Value &, MediaType)> &move;
+        uint32_t yieldInterval;
+        uint32_t yieldDurationUs;
+    };
+
+    struct EvictionProgress {
+        size_t evicted = 0;
+        size_t attempted = 0;
+    };
+
+    static void PartitionCandidates(std::vector<ShardCandidate> &candidates, uint64_t targetCutoff,
+                                    EvictionBatch &batch)
+    {
+        // 两个候选组内部都不要求有序。
+        // 所有 primary candidate 都属于全局目标集合；
+        // 只有当并发变化导致部分 primary candidate 失效时，才会使用 reserve candidate。
+        batch.primary.reserve(batch.targetCount);
+        batch.reserve.reserve(candidates.size() - batch.targetCount);
+        for (auto &candidate : candidates) {
+            if (candidate.candidate.accessSequence <= targetCutoff) {
+                batch.primary.push_back(std::move(candidate));
+            } else {
+                batch.reserve.push_back(std::move(candidate));
+            }
+        }
+    }
+
+    EvictionBatch PrepareEvictionBatch(const EvictionScan &scan, size_t numEvictObjs,
+                                       const std::vector<uint64_t> &coldSequences)
+    {
+        EvictionBatch batch;
+        // 确定全局淘汰边界后，再把边界以内的真实 key 候选收集出来
+        std::vector<ShardCandidate> candidates;
+        uint64_t targetCutoff = 0;
+        if (coldSequences.size() >= numEvictObjs) {
+            targetCutoff = coldSequences[numEvictObjs - 1];
+            batch.reserveCutoff = coldSequences.back();
+            candidates =
+                CollectCandidates(scan.mediaType, batch.reserveCutoff, true, scan.threadCount, scan.shardsPerThread);
+        }
+
+        // 正常候选不够目标数，说明两个阶段之间发生了较严重的并发变化， 重新收集candidate
+        if (candidates.size() < numEvictObjs) {
+            candidates = CollectCandidates(scan.mediaType, std::numeric_limits<uint64_t>::max(), true, scan.threadCount,
+                                           scan.shardsPerThread);
+            batch.recoveredFullPopulation = true;
+        }
+        if (candidates.empty()) {
+            return batch;
+        }
+
+        batch.targetCount = std::min(numEvictObjs, candidates.size());
+        if (batch.recoveredFullPopulation) {
+            // 这是一个很少触发的路径：在 key 物化之前，有界快照已经发生了变化。进入全量重收集之后，candidates 是 当前所有可淘汰对象，要重新计算 targetCutoff
+            auto targetIter = candidates.begin() + (batch.targetCount - 1);
+            std::nth_element(candidates.begin(), targetIter, candidates.end(),
+                             [](const ShardCandidate &left, const ShardCandidate &right) {
+                                 return left.candidate.accessSequence < right.candidate.accessSequence;
+                             });
+            targetCutoff = targetIter->candidate.accessSequence;
+        }
+        PartitionCandidates(candidates, targetCutoff, batch);
+        return batch;
+    }
+
+    size_t EvictBatch(const EvictionScan &scan, const EvictionBatch &batch, bool hasMoreCandidates,
+                      const EvictionAction &action)
+    {
+        // 阶段 3：在候选项所属 shard 的锁保护下重新校验。
+        // 从候选收集到真正执行之间，候选项可能已经被提升、删除，或移动到了其他位置。
+        // 如果发生这种情况，就使用 reserve candidate 补足目标数量。
+        EvictionProgress progress;
+        EvictCandidates(batch.primary, batch.targetCount, progress, scan.mediaType, action);
+        if (progress.evicted < batch.targetCount) {
+            EvictCandidates(batch.reserve, batch.targetCount, progress, scan.mediaType, action);
+        }
+        if (progress.evicted < batch.targetCount && !batch.recoveredFullPopulation && hasMoreCandidates) {
+            // 因为并发 Get/Promote、删除、换介质等，很多候选在真正淘汰时已失效，EvictCandidate 返回 FAIL。主候选和备用候选都试完后，实际淘汰数还没达到 targetCount
+            // 在这条少见的恢复路径中，仍然会扫描剩余候选， 继续尝试淘汰，直到达到 targetCount 或候选耗尽
+            // 但扫描过程会并行执行。
+            auto refillCandidates =
+                CollectCandidates(scan.mediaType, batch.reserveCutoff, false, scan.threadCount, scan.shardsPerThread);
+            EvictCandidates(refillCandidates, batch.targetCount, progress, scan.mediaType, action);
+        }
+        return progress.evicted;
+    }
+
+    void EvictMedia(MediaType mediaType, uint16_t excess, uint16_t high, const EvictionAction &action)
+    {
+        constexpr size_t CENSUS_THREAD_COUNT = 4;
+        const size_t shardCount = shards_.size();
+        const size_t threadCount = std::min(CENSUS_THREAD_COUNT, shardCount);
+        const size_t shardsPerThread = (shardCount + threadCount - 1) / threadCount;
+        size_t candidateCount = 0;
+        std::vector<size_t> shardCandidateCounts(shardCount);
+
+        // 统计所有 shard 中这个介质层的 LRU 对象数
+        for (size_t shard = 0; shard < shardCount; ++shard) {
+            shardCandidateCounts[shard] = shards_[shard]->GetEvictionCandidateCount(mediaType);
+            candidateCount += shardCandidateCounts[shard];
+        }
+        if (candidateCount == 0) {
+            return;
+        }
+
+        const size_t numEvictObjs = std::max(
+            std::min(candidateCount * static_cast<size_t>(excess) / high, candidateCount), static_cast<size_t>(1));
+
+        constexpr size_t MIN_RESERVE_SLACK = 64;
+        constexpr size_t RESERVE_SLACK_DIVISOR = 10;
+        // 多拿一些候选，应对候选在执行前失效；
+        const size_t reserveSlack =
+            std::max(MIN_RESERVE_SLACK, (numEvictObjs + RESERVE_SLACK_DIVISOR - 1) / RESERVE_SLACK_DIVISOR);
+        const size_t reserveCount = std::min(candidateCount, numEvictObjs + reserveSlack);
+
+        const auto coldSequences =
+            CollectGlobalColdSequences(mediaType, reserveCount, shardCandidateCounts, threadCount, shardsPerThread);
+
+        const EvictionScan scan{mediaType, threadCount, shardsPerThread};
+        const auto batch = PrepareEvictionBatch(scan, numEvictObjs, coldSequences);
+        if (batch.targetCount == 0) {
+            return;
+        }
+        const size_t evicted = EvictBatch(scan, batch, reserveCount < candidateCount, action);
+        MMC_LOG_INFO("Evicted " << evicted << " keys from " << mediaType << ". Candidate count: " << candidateCount
+                                << ".");
+    }
 
     template<typename Func>
     void ForEachShardRangeInParallel(size_t threadCount, size_t shardsPerThread, Func func)
@@ -551,21 +597,20 @@ private:
         return candidates;
     }
 
-    void EvictCandidates(const std::vector<ShardCandidate> &batch, size_t targetCount, size_t &evicted,
-                         size_t &attempted,
-                         const std::function<EvictResult(const Key &, const Value &, MediaType)> &moveFunc,
-                         MediaType mediaType, uint32_t yieldInterval, uint32_t yieldDurationUs)
+    void EvictCandidates(const std::vector<ShardCandidate> &batch, size_t targetCount, EvictionProgress &progress,
+                         MediaType mediaType, const EvictionAction &action)
     {
         for (const auto &candidate : batch) {
-            if (evicted >= targetCount)
+            if (progress.evicted >= targetCount)
                 break;
-            const auto result = shards_[candidate.shard]->EvictCandidate(candidate.candidate, moveFunc, mediaType);
+            const auto result = shards_[candidate.shard]->EvictCandidate(candidate.candidate, action.move, mediaType);
             if (result != EvictResult::FAIL) {
-                ++evicted;
+                ++progress.evicted;
             }
-            ++attempted;
-            if (yieldInterval > 0 && yieldDurationUs > 0 && attempted % yieldInterval == 0) {
-                std::this_thread::sleep_for(std::chrono::microseconds(yieldDurationUs));
+            ++progress.attempted;
+            if (action.yieldInterval > 0 && action.yieldDurationUs > 0 &&
+                progress.attempted % action.yieldInterval == 0) {
+                std::this_thread::sleep_for(std::chrono::microseconds(action.yieldDurationUs));
             }
         }
     }

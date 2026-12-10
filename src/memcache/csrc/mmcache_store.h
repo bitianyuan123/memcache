@@ -165,6 +165,10 @@ private:
                          const std::vector<std::vector<size_t>> &sizeLists,
                          std::vector<ock::mmc::MmcBufferArray> &bufferArrays);
 
+    Result ResolveLayerMedia(int32_t direct, const std::vector<void *> *buffers, uint32_t &type);
+    bool ValidLayerBatch(const std::vector<std::string> &keys, const std::vector<std::vector<void *>> &buffers,
+                         const std::vector<std::vector<size_t>> &sizes);
+
     bool IsInHybmDeviceRange(uint64_t va);
 
     static int ReturnWrapper(const int result, const std::string &key);

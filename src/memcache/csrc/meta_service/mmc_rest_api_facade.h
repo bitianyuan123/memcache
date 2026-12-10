@@ -107,6 +107,8 @@ public:
     Result GetAllocFreeLatencyText(std::string &result) const;
 
 private:
+    struct MetricsData;
+    Result CollectMetrics(MetricsData &data, const char *caller) const;
     RestHaSnapshot GetHaSnapshot() const;
     Result GetKeyCount(size_t &count) const;
     Result GetSegmentInfoJson(nlohmann::json &result) const;

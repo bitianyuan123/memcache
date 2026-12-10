@@ -651,6 +651,34 @@ public:
         }
     }
 
+    void RestoreEvictionCandidate(const EvictionCandidate &candidate, MediaType mediaType, bool wasLazy)
+    {
+        // 有活跃租约等原因跳过淘汰：把 key 放回原介质。懒候选回队尾（最早 Demote 的先淘汰）；
+        // 普通候选必须回到懒删除后缀之前，否则回调期间并发 Demote 的 key 会排在其后，
+        // 破坏「尾部连续为懒条目」和访问序号从尾到头递增的约定，导致后续淘汰先选普通 key，
+        // 且 cutoff 候选收集在队尾提前 break、漏掉懒删除 key
+        MmcWriteGuard metaGuard(metaLock_);
+        MmcWriteGuard lruGuard(lruLock_);
+        auto mapIter = metaMap_.find(candidate.key);
+        if (mapIter != metaMap_.end() && mapIter->second.mediaType_ == MEDIA_NONE &&
+            mapIter->second.accessSequence_ == candidate.accessSequence) {
+            auto &lruList = lruLists_[mediaType];
+            if (wasLazy) {
+                // 回补挂链指向 map 节点内 key；candidate.key 属于调用方数组，生命期不覆盖链节点
+                lruList.push_back(&mapIter->first);
+                mapIter->second.lruIter_ = std::prev(lruList.end());
+                // 还原的是最早 Demote 的 key，正常应落在队尾；仅当后缀原本为空时它才成为新边界
+                if (lazySuffixBegin_[mediaType] == lruList.end()) {
+                    lazySuffixBegin_[mediaType] = mapIter->second.lruIter_;
+                }
+                IncreaseLazySuffixCount(mediaType);
+            } else {
+                mapIter->second.lruIter_ = lruList.insert(lazySuffixBegin_[mediaType], &mapIter->first);
+            }
+            mapIter->second.mediaType_ = mediaType;
+            mapIter->second.lazy_ = wasLazy;
+        }
+    }
     EvictResult EvictCandidate(const EvictionCandidate &candidate,
                                std::function<EvictResult(const Key &, const Value &, MediaType)> moveFunc,
                                const MediaType mediaType)
@@ -674,31 +702,7 @@ public:
 
         EvictResult result = moveFunc(candidate.key, value, mediaType);
         if (result == EvictResult::FAIL) {
-            // 有活跃租约等原因跳过淘汰：把 key 放回原介质。懒候选回队尾（最早 Demote 的先淘汰）；
-            // 普通候选必须回到懒删除后缀之前，否则回调期间并发 Demote 的 key 会排在其后，
-            // 破坏「尾部连续为懒条目」和访问序号从尾到头递增的约定，导致后续淘汰先选普通 key，
-            // 且 cutoff 候选收集在队尾提前 break、漏掉懒删除 key
-            MmcWriteGuard metaGuard(metaLock_);
-            MmcWriteGuard lruGuard(lruLock_);
-            auto mapIter = metaMap_.find(candidate.key);
-            if (mapIter != metaMap_.end() && mapIter->second.mediaType_ == MEDIA_NONE &&
-                mapIter->second.accessSequence_ == candidate.accessSequence) {
-                auto &lruList = lruLists_[mediaType];
-                if (wasLazy) {
-                    // 回补挂链指向 map 节点内 key；candidate.key 属于调用方数组，生命期不覆盖链节点
-                    lruList.push_back(&mapIter->first);
-                    mapIter->second.lruIter_ = std::prev(lruList.end());
-                    // 还原的是最早 Demote 的 key，正常应落在队尾；仅当后缀原本为空时它才成为新边界
-                    if (lazySuffixBegin_[mediaType] == lruList.end()) {
-                        lazySuffixBegin_[mediaType] = mapIter->second.lruIter_;
-                    }
-                    IncreaseLazySuffixCount(mediaType);
-                } else {
-                    mapIter->second.lruIter_ = lruList.insert(lazySuffixBegin_[mediaType], &mapIter->first);
-                }
-                mapIter->second.mediaType_ = mediaType;
-                mapIter->second.lazy_ = wasLazy;
-            }
+            RestoreEvictionCandidate(candidate, mediaType, wasLazy);
         } else if (result == EvictResult::REMOVE) {
             MmcWriteGuard metaGuard(metaLock_);
             MmcWriteGuard lruGuard(lruLock_);

@@ -332,6 +332,11 @@ Result MmcUbsIoProxy::BatchGet(const std::vector<std::string> &keys, void **bufs
     return ret;
 }
 
+static bool ValidNdsReadRow(uint8_t slot, size_t count, size_t lengthCount)
+{
+    return slot != 0 && slot <= MAX_LOCAL_FILE_SLOT && count > 0 && count == lengthCount && count <= UINT32_MAX;
+}
+
 Result MmcUbsIoProxy::BatchGetWithHBM(const std::vector<std::string> &keys,
                                       std::vector<std::vector<void *>> &npuBufAddrs,
                                       std::vector<std::vector<size_t>> &npuBufLengths, std::vector<int> &results,
@@ -357,8 +362,7 @@ Result MmcUbsIoProxy::BatchGetWithHBM(const std::vector<std::string> &keys,
     std::vector<uint32_t> iovCounts(keys.size());
     for (size_t i = 0; i < keys.size(); ++i) {
         const auto count = npuBufAddrs[i].size();
-        if (slots[i] == 0 || slots[i] > MAX_LOCAL_FILE_SLOT || count == 0 || count != npuBufLengths[i].size() ||
-            count > UINT32_MAX) {
+        if (!ValidNdsReadRow(slots[i], count, npuBufLengths[i].size())) {
             return MMC_INVALID_PARAM;
         }
         keyPtrs[i] = keys[i].c_str();
@@ -454,6 +458,29 @@ Result MmcUbsIoProxy::BatchGetLength(const std::vector<std::string> &keys, std::
     return ret;
 }
 
+static std::vector<const char *> GetStringPointers(const std::vector<std::string> &values)
+{
+    std::vector<const char *> pointers;
+    pointers.reserve(values.size());
+    for (const auto &value : values) {
+        pointers.push_back(value.c_str());
+    }
+    return pointers;
+}
+
+static Result PrepareSessionPointers(const std::vector<std::string> &sessionIds, std::vector<const char *> &sessions)
+{
+    for (size_t index = 0; index < sessionIds.size(); ++index) {
+        if (sessionIds[index].size() > UBSIO_KV_MAX_SESSION_BYTES ||
+            sessionIds[index].find('\0') != std::string::npos) {
+            MMC_LOG_ERROR("Invalid UBS IO Session string, item:" << index << ".");
+            return MMC_INVALID_PARAM;
+        }
+        sessions[index] = sessionIds[index].empty() ? nullptr : sessionIds[index].c_str();
+    }
+    return MMC_OK;
+}
+
 Result MmcUbsIoProxy::BatchPutWithSession(const std::vector<std::string> &keys, const std::vector<void *> &buffers,
                                           const std::vector<size_t> &sizes, const std::vector<std::string> &sessionIds,
                                           std::vector<int> &results)
@@ -472,16 +499,10 @@ Result MmcUbsIoProxy::BatchPutWithSession(const std::vector<std::string> &keys, 
         return BatchPut(keys, buffers, sizes, results);
     }
     std::vector<const char *> sessions(keys.size());
-    std::vector<const char *> pointers;
-    pointers.reserve(keys.size());
-    for (size_t index = 0; index < keys.size(); ++index) {
-        pointers.push_back(keys[index].c_str());
-        if (sessionIds[index].size() > UBSIO_KV_MAX_SESSION_BYTES ||
-            sessionIds[index].find('\0') != std::string::npos) {
-            MMC_LOG_ERROR("Invalid UBS IO Session string, item:" << index << ".");
-            return MMC_INVALID_PARAM;
-        }
-        sessions[index] = sessionIds[index].empty() ? nullptr : sessionIds[index].c_str();
+    auto pointers = GetStringPointers(keys);
+    const auto ret = PrepareSessionPointers(sessionIds, sessions);
+    if (ret != MMC_OK) {
+        return ret;
     }
     auto mutableBuffers = buffers;
     auto mutableSizes = sizes;
@@ -496,6 +517,30 @@ Result MmcUbsIoProxy::BatchPutWithSession(const std::vector<std::string> &keys, 
     return callResult;
 }
 
+static Result DecodeStatResult(const UbsioKvBatchStat &stat,
+                               const std::array<char, UBSIO_KV_SESSION_BUFFER_SIZE> *session, size_t index,
+                               StorageObjectInfo &info)
+{
+    auto ret = NormalizeUbsioItemResult(stat.result);
+    if (ret != MMC_OK) {
+        return ret;
+    }
+    if (stat.size == 0) {
+        MMC_LOG_ERROR("Invalid storage object size, item:" << index << ".");
+        return MMC_ERROR;
+    }
+    if (session != nullptr) {
+        const auto end = std::find(session->begin(), session->end(), '\0');
+        if (end == session->end()) {
+            MMC_LOG_ERROR("Invalid storage Session metadata, item:" << index << ".");
+            return MMC_ERROR;
+        }
+        info.sessionId.assign(session->begin(), end);
+    }
+    info.size = stat.size;
+    return MMC_OK;
+}
+
 Result MmcUbsIoProxy::BatchStat(const std::vector<std::string> &keys, std::vector<StorageObjectInfo> &infos,
                                 std::vector<Result> &results, bool withSession)
 {
@@ -508,11 +553,7 @@ Result MmcUbsIoProxy::BatchStat(const std::vector<std::string> &keys, std::vecto
     if (keys.empty()) {
         return MMC_OK;
     }
-    std::vector<const char *> pointers;
-    pointers.reserve(keys.size());
-    for (const auto &key : keys) {
-        pointers.push_back(key.c_str());
-    }
+    auto pointers = GetStringPointers(keys);
     std::vector<UbsioKvBatchStat> stats(keys.size());
     std::vector<std::array<char, UBSIO_KV_SESSION_BUFFER_SIZE>> sessionBuffers(withSession ? keys.size() : 0);
     std::vector<char *> sessions;
@@ -525,26 +566,10 @@ Result MmcUbsIoProxy::BatchStat(const std::vector<std::string> &keys, std::vecto
         pointers.data(), static_cast<uint32_t>(keys.size()), stats.data(), 0, withSession ? sessions.data() : nullptr));
     TP_TRACE_END(TP_MMC_UBS_IO_BATCH_STAT, callResult);
     for (size_t index = 0; index < keys.size(); ++index) {
-        results[index] = callResult == MMC_OK ? NormalizeUbsioItemResult(stats[index].result) : callResult;
-        if (results[index] != MMC_OK) {
-            continue;
-        }
-        if (stats[index].size == 0) {
-            MMC_LOG_ERROR("Invalid storage object size, item:" << index << ".");
-            results[index] = MMC_ERROR;
-            continue;
-        }
-        if (withSession) {
-            const auto &buffer = sessionBuffers[index];
-            const auto end = std::find(buffer.begin(), buffer.end(), '\0');
-            if (end == buffer.end()) {
-                MMC_LOG_ERROR("Invalid storage Session metadata, item:" << index << ".");
-                results[index] = MMC_ERROR;
-                continue;
-            }
-            infos[index].sessionId.assign(buffer.begin(), end);
-        }
-        infos[index].size = stats[index].size;
+        results[index] =
+            callResult == MMC_OK
+                ? DecodeStatResult(stats[index], withSession ? &sessionBuffers[index] : nullptr, index, infos[index])
+                : callResult;
     }
     return callResult;
 }

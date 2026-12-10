@@ -70,113 +70,30 @@ std::string RanksToString(const std::vector<uint32_t> &ranks)
 
 } // namespace
 
-Result MmcMetaService::Start(const mmc_meta_service_config_t &options)
+void MmcMetaService::StartPeriodicEviction()
 {
-    const int threadCountBase = 4;
-    std::unique_lock<std::mutex> lock(mutex_);
-    if (started_) {
-        MMC_LOG_TRACE("MetaService " << name_ << " already started");
-        return MMC_OK;
+    if (options_.evictCheckIntervalSeconds == 0) {
+        MMC_LOG_INFO("Periodic eviction check disabled by config");
+    } else {
+        const uint32_t intervalSeconds = options_.evictCheckIntervalSeconds;
+        const MmcMetaManagerPtr metaManagerPtr = metaMgrProxy_->GetMetaManager();
+        const Result periodicEvictRet = RegisterPeriodicTask("evict_check", intervalSeconds, [this, metaManagerPtr]() {
+            if (!periodicEvictActive_.load(std::memory_order_relaxed)) {
+                return;
+            }
+            metaManagerPtr->CheckAndEvict(MEDIA_NONE, 0);
+            // 碎片整理式异步淘汰：水位淘汰后释放与空闲地址段相邻的 LRU 冷数据，合并出更大的连续空闲块，缓解内存碎片
+            // DefragEvict 内部逐 (rank, media) 判断：仅多段空闲且最大连续空闲块不足 1000MB（存在碎片）时才释放
+            metaManagerPtr->DefragEvict();
+        });
+        if (periodicEvictRet != MMC_OK) {
+            MMC_LOG_ERROR("Failed to start periodic eviction check task, ret: " << periodicEvictRet);
+        }
     }
-    MMC_LOG_TRACE("Starting MemCache MetaService " << name_ << ", " << LIB_VERSION);
-    options_ = options;
-    MMC_VALIDATE_RETURN(options.lruType == MMC_META_LRU_TYPE_LRU || options.lruType == MMC_META_LRU_TYPE_SHARDED_LRU,
-                        "invalid param, lruType must be lru or sharded_lru", MMC_INVALID_PARAM);
-    if (options.lruType == MMC_META_LRU_TYPE_SHARDED_LRU) {
-        MMC_VALIDATE_RETURN(options.lruShardCount >= 1 && options.lruShardCount <= MMC_MAX_META_LRU_SHARD_COUNT &&
-                                (options.lruShardCount & (options.lruShardCount - 1)) == 0,
-                            "invalid param, lruShardCount must be a power of two in range [1, " +
-                                std::to_string(MMC_MAX_META_LRU_SHARD_COUNT) + "]",
-                            MMC_INVALID_PARAM);
-    }
-    MMC_VALIDATE_RETURN(options.evictThresholdHigh > options.evictThresholdLow,
-                        "invalid param, evictThresholdHigh must large than evictThresholdLow", MMC_INVALID_PARAM);
-    options_.netPoolBase = options.netPoolBase == 0 ? MMC_DEFAULT_META_NET_POOL_BASE : options.netPoolBase;
-    MMC_VALIDATE_RETURN(options_.netPoolBase >= MIN_META_NET_POOL_BASE &&
-                            options_.netPoolBase <= MAX_META_NET_POOL_BASE,
-                        "invalid param, netPoolBase must be in range [" + std::to_string(MIN_META_NET_POOL_BASE) +
-                            ", " + std::to_string(MAX_META_NET_POOL_BASE) + "]",
-                        MMC_INVALID_PARAM);
-    options_.leaseTtlMs = options.leaseTtlMs == 0 ? MMC_DATA_TTL_MS : options.leaseTtlMs;
-    if (options_.defragEvictThreshold == 0) {
-        options_.defragEvictThreshold = static_cast<uint16_t>(DEFRAG_EVICT_WASTE_PERCENT_THRESHOLD);
-    }
-    MMC_VALIDATE_RETURN(options_.defragEvictThreshold >= MIN_DEFRAG_EVICT_THRESHOLD &&
-                            options_.defragEvictThreshold <= MAX_DEFRAG_EVICT_THRESHOLD,
-                        "invalid param, defragEvictThreshold must be in range [" +
-                            std::to_string(MIN_DEFRAG_EVICT_THRESHOLD) + ", " +
-                            std::to_string(MAX_DEFRAG_EVICT_THRESHOLD) + "]",
-                        MMC_INVALID_PARAM);
-    MMC_VALIDATE_RETURN(options.asyncFlushIntervalMs >= MIN_FLUSH_INTERVAL_MS &&
-                            options.asyncFlushIntervalMs <= MAX_FLUSH_INTERVAL_MS,
-                        "invalid param, asyncFlushIntervalMs must be in range [" +
-                            std::to_string(MIN_FLUSH_INTERVAL_MS) + ", " + std::to_string(MAX_FLUSH_INTERVAL_MS) + "]",
-                        MMC_INVALID_PARAM);
-    options_.asyncFlushIntervalMs = options.asyncFlushIntervalMs;
-    MMC_VALIDATE_RETURN(options.asyncFlushBatchLimit >= MIN_FLUSH_BATCH_LIMIT &&
-                            options.asyncFlushBatchLimit <= MAX_FLUSH_BATCH_LIMIT,
-                        "invalid param, asyncFlushBatchLimit must be in range [" +
-                            std::to_string(MIN_FLUSH_BATCH_LIMIT) + ", " + std::to_string(MAX_FLUSH_BATCH_LIMIT) + "]",
-                        MMC_INVALID_PARAM);
-    options_.asyncFlushBatchLimit = options.asyncFlushBatchLimit;
-    MMC_VALIDATE_RETURN(options_.leaseTtlMs > 0, "invalid param, leaseTtlMs must be greater than 0", MMC_INVALID_PARAM);
+}
 
-    metaNetServer_ = MmcMakeRef<MetaNetServer>(this, name_ + "_MetaServer").Get();
-    MMC_ASSERT_LOG_AND_RETURN(metaNetServer_.Get() != nullptr, "metaNetServer_.Get() is nullptr",
-                              MMC_NEW_OBJECT_FAILED);
-    /* init engine options — saved for later use in HA mode */
-    std::string url{options_.discoveryURL};
-    NetEngineOptions::ExtractIpPortFromUrl(url, netOptions_);
-    netOptions_.name = name_;
-    netOptions_.threadCount = threadCountBase;
-    netOptions_.netPoolBase = static_cast<uint16_t>(options_.netPoolBase);
-    netOptions_.rankId = 0;
-    netOptions_.startListener = true;
-    netOptions_.tlsOption = options_.accTlsConfig;
-    netOptions_.logFunc = SPDLOG_LogMessage;
-    netOptions_.logLevel = options_.logLevel;
-
-    metaMgrProxy_ = MmcMakeRef<MmcMetaMgrProxy>(metaNetServer_).Get();
-    MmcMetaExtConfig extConfig{};
-    extConfig.kvEventConfig = MmcKvEventRuntime::BuildKvEventConfig(options_);
-    extConfig.haEnable = options_.haEnable;
-    extConfig.prefetchEnabled = options.prefetchEnabled;
-    extConfig.pendingWaitTimeoutMs = options_.pendingWaitTimeoutMs;
-    MMC_RETURN_ERROR(
-        metaMgrProxy_->Start(options_.leaseTtlMs, options.evictThresholdHigh, options.evictThresholdLow, extConfig,
-                             options.evictYieldInterval, options.evictYieldDurationUs, options_.lruShardCount,
-                             static_cast<MetaLruType>(options_.lruType),
-                             options_.worldSize == 0 ? MMC_DEFAULT_META_RANK_CAPACITY : options_.worldSize),
-        "Failed to start meta mgr proxy of meta service " << name_);
-    MMC_RETURN_ERROR(metaMgrProxy_->UpdateDefragEvictThreshold(options_.defragEvictThreshold),
-                     "Failed to apply defrag evict waste percent threshold of meta service " << name_);
-
-    metaBackUpMgrPtr_ = MMCMetaBackUpMgrFactory::GetInstance();
-    auto backupConf = MmcMakeRef<MMCMetaBackUpConfDefault>(metaNetServer_);
-    MMC_ASSERT_LOG_AND_RETURN(backupConf.Get() != nullptr, "backupConf.Get() is nullptr", MMC_MALLOC_FAILED);
-    MMC_ASSERT_LOG_AND_RETURN(metaBackUpMgrPtr_ != nullptr, "metaBackUpMgrPtr_ is nullptr", MMC_MALLOC_FAILED);
-    backupConf->acquireReadLease = [this](const std::string &key, const MmcMemBlobDesc &source,
-                                          BackupReadLease &lease) {
-        return metaMgrProxy_->GetMetaManager()->AcquireBackupReadLease(key, source, lease);
-    };
-    backupConf->getSessionId = [this](const std::string &key, const MmcMemBlobDesc &source) {
-        return metaMgrProxy_->GetMetaManager()->GetObjectSessionId(key, source);
-    };
-    metaMgrProxy_->GetMetaManager()->SetStorageAllocationPreparer(
-        [this](std::vector<AllocOptions> &options) { PrepareBatchAllocationOptions(options, UINT32_MAX); });
-    backupConf->releaseReadLease = [this](const BackupReadLease &lease) {
-        metaMgrProxy_->GetMetaManager()->ReleaseBackupReadLease(lease);
-    };
-    // backup 通道默认启动，服务于异步刷盘和 Rewarm
-    MMC_LOG_TRACE("Meta backup channel starting, ha=" << options_.haEnable
-                                                      << ", async_flush_interval=" << options_.asyncFlushIntervalMs);
-    backupConf->Setup(
-        options.asyncFlushIntervalMs, options.asyncFlushBatchLimit,
-        std::bind(&MmcMetaService::IsSsdAvailable, this, std::placeholders::_1),
-        std::bind(&MmcMetaService::OnAsyncFlushComplete, this, std::placeholders::_1, std::placeholders::_2));
-    MMCMetaBackUpConfPtr defaultPtr = Convert<MMCMetaBackUpConfDefault, MMCMetaBackUpConf>(backupConf);
-    MMC_RETURN_ERROR(metaBackUpMgrPtr_->Start(defaultPtr), "metaBackUpMgr start failed");
-
+Result MmcMetaService::StartConfigStore()
+{
     NetEngineOptions configStoreOpt{};
     // etcd:// 等分布式后端由 MF 侧解析，此处仅解析 tcp/http/https。
     const std::string configStoreUrl(options_.configStoreURL);
@@ -219,6 +136,158 @@ Result MmcMetaService::Start(const mmc_meta_service_config_t &options)
         return MMC_OK;
     });
     MMC_LOG_TRACE("Config store server started, broken handler registered");
+    return MMC_OK;
+}
+
+Result MmcMetaService::StartBackupManager()
+{
+    metaBackUpMgrPtr_ = MMCMetaBackUpMgrFactory::GetInstance();
+    auto backupConf = MmcMakeRef<MMCMetaBackUpConfDefault>(metaNetServer_);
+    MMC_ASSERT_LOG_AND_RETURN(backupConf.Get() != nullptr, "backupConf.Get() is nullptr", MMC_MALLOC_FAILED);
+    MMC_ASSERT_LOG_AND_RETURN(metaBackUpMgrPtr_ != nullptr, "metaBackUpMgrPtr_ is nullptr", MMC_MALLOC_FAILED);
+    backupConf->acquireReadLease = [this](const std::string &key, const MmcMemBlobDesc &source,
+                                          BackupReadLease &lease) {
+        return metaMgrProxy_->GetMetaManager()->AcquireBackupReadLease(key, source, lease);
+    };
+    backupConf->getSessionId = [this](const std::string &key, const MmcMemBlobDesc &source) {
+        return metaMgrProxy_->GetMetaManager()->GetObjectSessionId(key, source);
+    };
+    metaMgrProxy_->GetMetaManager()->SetStorageAllocationPreparer(
+        [this](std::vector<AllocOptions> &options) { PrepareBatchAllocationOptions(options, UINT32_MAX); });
+    backupConf->releaseReadLease = [this](const BackupReadLease &lease) {
+        metaMgrProxy_->GetMetaManager()->ReleaseBackupReadLease(lease);
+    };
+    // backup 通道默认启动，服务于异步刷盘和 Rewarm
+    MMC_LOG_TRACE("Meta backup channel starting, ha=" << options_.haEnable
+                                                      << ", async_flush_interval=" << options_.asyncFlushIntervalMs);
+    backupConf->Setup(
+        options_.asyncFlushIntervalMs, options_.asyncFlushBatchLimit,
+        std::bind(&MmcMetaService::IsSsdAvailable, this, std::placeholders::_1),
+        std::bind(&MmcMetaService::OnAsyncFlushComplete, this, std::placeholders::_1, std::placeholders::_2));
+    MMCMetaBackUpConfPtr defaultPtr = Convert<MMCMetaBackUpConfDefault, MMCMetaBackUpConf>(backupConf);
+    MMC_RETURN_ERROR(metaBackUpMgrPtr_->Start(defaultPtr), "metaBackUpMgr start failed");
+    return MMC_OK;
+}
+
+Result MmcMetaService::StartMetaManager()
+{
+    constexpr int THREAD_COUNT_BASE = 4;
+    metaNetServer_ = MmcMakeRef<MetaNetServer>(this, name_ + "_MetaServer").Get();
+    MMC_ASSERT_LOG_AND_RETURN(metaNetServer_.Get() != nullptr, "metaNetServer_.Get() is nullptr",
+                              MMC_NEW_OBJECT_FAILED);
+    /* init engine options — saved for later use in HA mode */
+    std::string url{options_.discoveryURL};
+    NetEngineOptions::ExtractIpPortFromUrl(url, netOptions_);
+    netOptions_.name = name_;
+    netOptions_.threadCount = THREAD_COUNT_BASE;
+    netOptions_.netPoolBase = static_cast<uint16_t>(options_.netPoolBase);
+    netOptions_.rankId = 0;
+    netOptions_.startListener = true;
+    netOptions_.tlsOption = options_.accTlsConfig;
+    netOptions_.logFunc = SPDLOG_LogMessage;
+    netOptions_.logLevel = options_.logLevel;
+
+    metaMgrProxy_ = MmcMakeRef<MmcMetaMgrProxy>(metaNetServer_).Get();
+    MmcMetaExtConfig extConfig{};
+    extConfig.kvEventConfig = MmcKvEventRuntime::BuildKvEventConfig(options_);
+    extConfig.haEnable = options_.haEnable;
+    extConfig.prefetchEnabled = options_.prefetchEnabled;
+    extConfig.pendingWaitTimeoutMs = options_.pendingWaitTimeoutMs;
+    MMC_RETURN_ERROR(
+        metaMgrProxy_->Start(options_.leaseTtlMs, options_.evictThresholdHigh, options_.evictThresholdLow, extConfig,
+                             options_.evictYieldInterval, options_.evictYieldDurationUs, options_.lruShardCount,
+                             static_cast<MetaLruType>(options_.lruType),
+                             options_.worldSize == 0 ? MMC_DEFAULT_META_RANK_CAPACITY : options_.worldSize),
+        "Failed to start meta mgr proxy of meta service " << name_);
+    MMC_RETURN_ERROR(metaMgrProxy_->UpdateDefragEvictThreshold(options_.defragEvictThreshold),
+                     "Failed to apply defrag evict waste percent threshold of meta service " << name_);
+    return MMC_OK;
+}
+
+static Result ValidateLruOptions(const mmc_meta_service_config_t &options)
+{
+    MMC_VALIDATE_RETURN(options.lruType == MMC_META_LRU_TYPE_LRU || options.lruType == MMC_META_LRU_TYPE_SHARDED_LRU,
+                        "invalid param, lruType must be lru or sharded_lru", MMC_INVALID_PARAM);
+    if (options.lruType == MMC_META_LRU_TYPE_SHARDED_LRU) {
+        MMC_VALIDATE_RETURN(options.lruShardCount >= 1 && options.lruShardCount <= MMC_MAX_META_LRU_SHARD_COUNT &&
+                                (options.lruShardCount & (options.lruShardCount - 1)) == 0,
+                            "invalid param, lruShardCount must be a power of two in range [1, " +
+                                std::to_string(MMC_MAX_META_LRU_SHARD_COUNT) + "]",
+                            MMC_INVALID_PARAM);
+    }
+    return MMC_OK;
+}
+
+Result MmcMetaService::ApplyStartupOptions(const mmc_meta_service_config_t &options)
+{
+    options_ = options;
+    const Result lruRet = ValidateLruOptions(options);
+    if (lruRet != MMC_OK) {
+        return lruRet;
+    }
+    MMC_VALIDATE_RETURN(options.evictThresholdHigh > options.evictThresholdLow,
+                        "invalid param, evictThresholdHigh must large than evictThresholdLow", MMC_INVALID_PARAM);
+    options_.netPoolBase = options.netPoolBase == 0 ? MMC_DEFAULT_META_NET_POOL_BASE : options.netPoolBase;
+    MMC_VALIDATE_RETURN(options_.netPoolBase >= MIN_META_NET_POOL_BASE &&
+                            options_.netPoolBase <= MAX_META_NET_POOL_BASE,
+                        "invalid param, netPoolBase must be in range [" + std::to_string(MIN_META_NET_POOL_BASE) +
+                            ", " + std::to_string(MAX_META_NET_POOL_BASE) + "]",
+                        MMC_INVALID_PARAM);
+    options_.leaseTtlMs = options.leaseTtlMs == 0 ? MMC_DATA_TTL_MS : options.leaseTtlMs;
+    if (options_.defragEvictThreshold == 0) {
+        options_.defragEvictThreshold = static_cast<uint16_t>(DEFRAG_EVICT_WASTE_PERCENT_THRESHOLD);
+    }
+    MMC_VALIDATE_RETURN(options_.defragEvictThreshold >= MIN_DEFRAG_EVICT_THRESHOLD &&
+                            options_.defragEvictThreshold <= MAX_DEFRAG_EVICT_THRESHOLD,
+                        "invalid param, defragEvictThreshold must be in range [" +
+                            std::to_string(MIN_DEFRAG_EVICT_THRESHOLD) + ", " +
+                            std::to_string(MAX_DEFRAG_EVICT_THRESHOLD) + "]",
+                        MMC_INVALID_PARAM);
+    MMC_VALIDATE_RETURN(options.asyncFlushIntervalMs >= MIN_FLUSH_INTERVAL_MS &&
+                            options.asyncFlushIntervalMs <= MAX_FLUSH_INTERVAL_MS,
+                        "invalid param, asyncFlushIntervalMs must be in range [" +
+                            std::to_string(MIN_FLUSH_INTERVAL_MS) + ", " + std::to_string(MAX_FLUSH_INTERVAL_MS) + "]",
+                        MMC_INVALID_PARAM);
+    options_.asyncFlushIntervalMs = options.asyncFlushIntervalMs;
+    MMC_VALIDATE_RETURN(options.asyncFlushBatchLimit >= MIN_FLUSH_BATCH_LIMIT &&
+                            options.asyncFlushBatchLimit <= MAX_FLUSH_BATCH_LIMIT,
+                        "invalid param, asyncFlushBatchLimit must be in range [" +
+                            std::to_string(MIN_FLUSH_BATCH_LIMIT) + ", " + std::to_string(MAX_FLUSH_BATCH_LIMIT) + "]",
+                        MMC_INVALID_PARAM);
+    options_.asyncFlushBatchLimit = options.asyncFlushBatchLimit;
+    MMC_VALIDATE_RETURN(options_.leaseTtlMs > 0, "invalid param, leaseTtlMs must be greater than 0", MMC_INVALID_PARAM);
+    return MMC_OK;
+}
+
+Result MmcMetaService::Start(const mmc_meta_service_config_t &options)
+{
+    std::unique_lock<std::mutex> lock(mutex_);
+    if (started_) {
+        MMC_LOG_TRACE("MetaService " << name_ << " already started");
+        return MMC_OK;
+    }
+
+    MMC_LOG_TRACE("Starting MemCache MetaService " << name_ << ", " << LIB_VERSION);
+    Result ret = ApplyStartupOptions(options);
+    if (ret != MMC_OK) {
+        return ret;
+    }
+
+    ret = StartMetaManager();
+    if (ret != MMC_OK) {
+        return ret;
+    }
+
+    ret = StartBackupManager();
+    if (ret != MMC_OK) {
+        return ret;
+    }
+
+    ret = StartConfigStore();
+    if (ret != MMC_OK) {
+        return ret;
+    }
+
     // 注册回调可能同步重发 leader 状态并重新加锁，先解锁避免死锁。
     lock.unlock();
     RegisterHaLeaderCallback();
@@ -236,24 +305,33 @@ Result MmcMetaService::Start(const mmc_meta_service_config_t &options)
                                           << ", metaNetServerPending=" << metaNetServerPending_);
 
     StartMetricsReportTask();
-    if (options_.evictCheckIntervalSeconds == 0) {
-        MMC_LOG_INFO("Periodic eviction check disabled by config");
-    } else {
-        const uint32_t intervalSeconds = options_.evictCheckIntervalSeconds;
-        const MmcMetaManagerPtr metaManagerPtr = metaMgrProxy_->GetMetaManager();
-        const Result periodicEvictRet = RegisterPeriodicTask("evict_check", intervalSeconds, [this, metaManagerPtr]() {
-            if (!periodicEvictActive_.load(std::memory_order_relaxed)) {
-                return;
-            }
-            metaManagerPtr->CheckAndEvict(MEDIA_NONE, 0);
-            // 碎片整理式异步淘汰：水位淘汰后释放与空闲地址段相邻的 LRU 冷数据，合并出更大的连续空闲块，缓解内存碎片
-            // DefragEvict 内部逐 (rank, media) 判断：仅多段空闲且最大连续空闲块不足 1000MB（存在碎片）时才释放
-            metaManagerPtr->DefragEvict();
-        });
-        if (periodicEvictRet != MMC_OK) {
-            MMC_LOG_ERROR("Failed to start periodic eviction check task, ret: " << periodicEvictRet);
-        }
+    StartPeriodicEviction();
+    return MMC_OK;
+}
+
+void MmcMetaService::ActivateRegisteredRank(uint32_t rank, const std::vector<uint16_t> &mediaTypes, size_t rebuildSize)
+{
+    metaBackUpMgrPtr_->ActivateRank(rank);
+    MMC_LOG_TRACE("Mount loc {rank:" << rank << ", rebuild size:" << rebuildSize << ", mediaNum:" << mediaTypes.size()
+                                     << "} finish");
+    if (rebuildSize == 0) {
+        auto &registered = rankMediaTypeMap_[rank];
+        registered.insert(mediaTypes.begin(), mediaTypes.end());
     }
+}
+
+Result MmcMetaService::LoadRankBackup(uint32_t rank, const StorageOptions &storageOptions,
+                                      std::vector<std::pair<std::string, MmcMemBlobDesc>> &blobList)
+{
+    MMC_ASSERT_LOG_AND_RETURN(metaBackUpMgrPtr_ != nullptr, "metaBackUpMgrPtr_ is nullptr", MMC_MALLOC_FAILED);
+    MMC_ASSERT_LOG_AND_RETURN(metaMgrProxy_ != nullptr, "metaMgrProxy_ is nullptr", MMC_MALLOC_FAILED);
+    if (storageOptions.storageEnabled) {
+        MMC_RETURN_ERROR(
+            metaMgrProxy_->GetMetaManager()->ValidateSsdMetadataSeparation(storageOptions.ssdMetadataSeparated),
+            "Storage metadata separation rejected, rank=" << rank
+                                                          << ", separated=" << storageOptions.ssdMetadataSeparated);
+    }
+    MMC_RETURN_ERROR(metaBackUpMgrPtr_->Load(blobList), "Mount loc { " << rank << " } load backup failed");
     return MMC_OK;
 }
 
@@ -289,33 +367,17 @@ Result MmcMetaService::BmRegister(uint32_t rank, std::vector<uint16_t> mediaType
         MmcLocalMemlInitInfo locInfo{bm[i], capacity[i]};
         infos.emplace_back(locInfo);
     }
-    MMC_ASSERT_LOG_AND_RETURN(metaBackUpMgrPtr_ != nullptr, "metaBackUpMgrPtr_ is nullptr", MMC_MALLOC_FAILED);
-    MMC_ASSERT_LOG_AND_RETURN(metaMgrProxy_ != nullptr, "metaMgrProxy_ is nullptr", MMC_MALLOC_FAILED);
-    if (storageOptions.storageEnabled) {
-        MMC_RETURN_ERROR(
-            metaMgrProxy_->GetMetaManager()->ValidateSsdMetadataSeparation(storageOptions.ssdMetadataSeparated),
-            "Storage metadata separation rejected, rank=" << rank
-                                                          << ", separated=" << storageOptions.ssdMetadataSeparated);
+    const Result loadRet = LoadRankBackup(rank, storageOptions, blobList);
+    if (loadRet != MMC_OK) {
+        return loadRet;
     }
-    MMC_RETURN_ERROR(metaBackUpMgrPtr_->Load(blobList), "Mount loc { " << rank << " } load backup failed");
     const auto mountResult =
         metaMgrProxy_->Mount(locs, infos, blobList, storageOptions, options_.enableMaxValueMode, sessionIds);
     if (mountResult != MMC_OK) {
         RebuildSessionAffinityTopology();
         MMC_RETURN_ERROR(mountResult, "Mount loc { " << rank << " } failed");
     }
-    metaBackUpMgrPtr_->ActivateRank(rank);
-    MMC_LOG_TRACE("Mount loc {rank:" << rank << ", rebuild size:" << blobList.size() << ", mediaNum:" << typeNum
-                                     << "} finish");
-    if (blobList.size() == 0) {
-        if (rankMediaTypeMap_.find(rank) == rankMediaTypeMap_.end()) {
-            rankMediaTypeMap_.insert({rank, {}});
-        }
-
-        for (size_t i = 0; i < typeNum; i++) {
-            rankMediaTypeMap_[rank].insert(mediaType[i]);
-        }
-    }
+    ActivateRegisteredRank(rank, mediaType, blobList.size());
 
     // rank 描述统一由 MetaManager 追踪（node_label / backend_id / 介质 / storage）。
     // 注意放在 Mount 之后：Mount 失败时不应该留下 registry 条目。

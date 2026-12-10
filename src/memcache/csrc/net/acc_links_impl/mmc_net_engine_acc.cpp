@@ -177,6 +177,33 @@ Result NetEngineAcc::StopInner()
     return MMC_OK;
 }
 
+static void TraceBatchSendRecord(int16_t opCode, uint64_t diff)
+{
+    switch (opCode) {
+        case ML_BATCH_IS_EXIST_REQ:
+            TP_TRACE_RECORD(TP_ACC_SEND_EXIST_BAT, diff, 0);
+            break;
+        case ML_BATCH_REMOVE_REQ:
+            TP_TRACE_RECORD(TP_ACC_SEND_REMOVE_BAT, diff, 0);
+            break;
+        case ML_BATCH_GET_REQ:
+            TP_TRACE_RECORD(TP_ACC_SEND_GET_BAT, diff, 0);
+            break;
+        case ML_BATCH_QUERY_REQ:
+        case ML_BATCH_UPDATE_LEASE_REQ:
+            TP_TRACE_RECORD(TP_ACC_SEND_QUERY_BAT, diff, 0);
+            break;
+        case ML_BATCH_ALLOC_REQ:
+            TP_TRACE_RECORD(TP_ACC_SEND_ALLOC_BAT, diff, 0);
+            break;
+        case ML_BATCH_UPDATE_REQ:
+            TP_TRACE_RECORD(TP_ACC_SEND_UPDATE_BAT, diff, 0);
+            break;
+        default:
+            break;
+    }
+}
+
 static void TraceSendRecord(int16_t opCode, uint64_t diff)
 {
     switch (opCode) {
@@ -198,30 +225,34 @@ static void TraceSendRecord(int16_t opCode, uint64_t diff)
         case ML_QUERY_REQ:
             TP_TRACE_RECORD(TP_ACC_SEND_QUERY, diff, 0);
             break;
+        default:
+            TraceBatchSendRecord(opCode, diff);
+            break;
+    }
+}
+
+static void TraceBatchSendWaitRecord(int16_t opCode, uint64_t diff)
+{
+    switch (opCode) {
         case ML_BATCH_IS_EXIST_REQ:
-            TP_TRACE_RECORD(TP_ACC_SEND_EXIST_BAT, diff, 0);
+            TP_TRACE_RECORD(TP_ACC_SEND_WAIT_EXIST_BAT, diff, 0);
             break;
         case ML_BATCH_REMOVE_REQ:
-            TP_TRACE_RECORD(TP_ACC_SEND_REMOVE_BAT, diff, 0);
+            TP_TRACE_RECORD(TP_ACC_SEND_WAIT_REMOVE_BAT, diff, 0);
             break;
         case ML_BATCH_GET_REQ:
-            TP_TRACE_RECORD(TP_ACC_SEND_GET_BAT, diff, 0);
+            TP_TRACE_RECORD(TP_ACC_SEND_WAIT_GET_BAT, diff, 0);
             break;
         case ML_BATCH_QUERY_REQ:
-            TP_TRACE_RECORD(TP_ACC_SEND_QUERY_BAT, diff, 0);
-            break;
         case ML_BATCH_UPDATE_LEASE_REQ:
-            TP_TRACE_RECORD(TP_ACC_SEND_QUERY_BAT, diff, 0);
+            TP_TRACE_RECORD(TP_ACC_SEND_WAIT_QUERY_BAT, diff, 0);
             break;
         case ML_BATCH_ALLOC_REQ:
-            TP_TRACE_RECORD(TP_ACC_SEND_ALLOC_BAT, diff, 0);
-            break;
-        case ML_BATCH_UPDATE_REQ:
-            TP_TRACE_RECORD(TP_ACC_SEND_UPDATE_BAT, diff, 0);
+            TP_TRACE_RECORD(TP_ACC_SEND_WAIT_ALLOC_BAT, diff, 0);
             break;
         default:
             break;
-    };
+    }
 }
 
 static void TraceSendWaitRecord(int16_t opCode, uint64_t diff)
@@ -245,27 +276,69 @@ static void TraceSendWaitRecord(int16_t opCode, uint64_t diff)
         case ML_QUERY_REQ:
             TP_TRACE_RECORD(TP_ACC_SEND_WAIT_QUERY, diff, 0);
             break;
-        case ML_BATCH_IS_EXIST_REQ:
-            TP_TRACE_RECORD(TP_ACC_SEND_WAIT_EXIST_BAT, diff, 0);
-            break;
-        case ML_BATCH_REMOVE_REQ:
-            TP_TRACE_RECORD(TP_ACC_SEND_WAIT_REMOVE_BAT, diff, 0);
-            break;
-        case ML_BATCH_GET_REQ:
-            TP_TRACE_RECORD(TP_ACC_SEND_WAIT_GET_BAT, diff, 0);
-            break;
-        case ML_BATCH_QUERY_REQ:
-            TP_TRACE_RECORD(TP_ACC_SEND_WAIT_QUERY_BAT, diff, 0);
-            break;
-        case ML_BATCH_UPDATE_LEASE_REQ:
-            TP_TRACE_RECORD(TP_ACC_SEND_WAIT_QUERY_BAT, diff, 0);
-            break;
-        case ML_BATCH_ALLOC_REQ:
-            TP_TRACE_RECORD(TP_ACC_SEND_WAIT_ALLOC_BAT, diff, 0);
-            break;
         default:
+            TraceBatchSendWaitRecord(opCode, diff);
             break;
-    };
+    }
+}
+
+class NetEngineAcc::InFlightGuard {
+public:
+    explicit InFlightGuard(NetEngineAcc &engine) : engine_(engine)
+    {
+        std::lock_guard<std::mutex> guard(engine_.inFlightMutex_);
+        ++engine_.inFlightCalls_;
+    }
+    ~InFlightGuard()
+    {
+        std::lock_guard<std::mutex> guard(engine_.inFlightMutex_);
+        --engine_.inFlightCalls_;
+        if (engine_.inFlightCalls_ == 0) {
+            engine_.inFlightCv_.notify_all();
+        }
+    }
+
+private:
+    NetEngineAcc &engine_;
+};
+
+static Result CopyResponse(const NetWaitHandlerPtr &waiter, char **respData, uint32_t &respDataLen)
+{
+    auto &data = waiter->Data();
+    MMC_ASSERT_LOG_AND_RETURN(data.Get() != nullptr, "data.Get() is nullptr", MMC_ERROR);
+    if (*respData == nullptr) {
+        *respData = static_cast<char *>(malloc(data->DataLen()));
+        if (*respData == nullptr) {
+            MMC_LOG_ERROR("Failed to malloc resp data length:" << data->DataLen());
+            return MMC_MALLOC_FAILED;
+        }
+    }
+    std::copy_n(reinterpret_cast<char *>(data->DataIntPtr()), data->DataLen(), *respData);
+    respDataLen = data->DataLen();
+    return MMC_OK;
+}
+
+Result NetEngineAcc::RegisterCallWaiter(NetWaitHandlerPtr &waiter, uint32_t &seqNo)
+{
+    waiter = MmcMakeRef<NetWaitHandler>(ctxStore_);
+    MMC_ASSERT_LOG_AND_RETURN(waiter.Get() != nullptr, "waiter.Get() is nullptr", MMC_NEW_OBJECT_FAILED);
+    auto res = waiter->Initialize();
+    MMC_ASSERT_LOG_AND_RETURN(res == MMC_OK, "res = " << res, MMC_ERROR);
+    /* step5: put into ctx store before sent the data to peer in case of the peer responses very fast  */
+    Result result = ctxStore_->PutAndGetSeqNo<NetWaitHandler>(waiter.Get(), seqNo);
+    MMC_ASSERT_LOG_AND_RETURN(result == MMC_OK, "result = " << result, result);
+    return MMC_OK;
+}
+
+static MmcRef<ock::acc::AccDataBuffer> MakeRequestBuffer(const char *reqData, uint32_t reqDataLen)
+{
+    auto dataBuf = MmcMakeRef<ock::acc::AccDataBuffer>(reqDataLen);
+    MMC_ASSERT_LOG_AND_RETURN(dataBuf.Get() != nullptr, "dataBuf.Get() is nullptr", nullptr);
+    auto ret = dataBuf->AllocIfNeed();
+    MMC_ASSERT_LOG_AND_RETURN(ret, "dataBuf->AllocIfNeed() = " << ret, nullptr);
+    std::copy_n(reqData, reqDataLen, static_cast<char *>(dataBuf->DataPtrVoid()));
+    dataBuf->SetDataSize(reqDataLen);
+    return dataBuf;
 }
 
 Result NetEngineAcc::Call(uint32_t targetId, int16_t opCode, const char *reqData, uint32_t reqDataLen, char **respData,
@@ -279,22 +352,7 @@ Result NetEngineAcc::Call(uint32_t targetId, int16_t opCode, const char *reqData
        inFlightCalls_ 虽是 atomic，但 UnInitialize 需要"判断归零→释放 ctxStore_"
        整体为原子操作；若不加锁，新 Call++ 后已越过 started_ 检查，
        可在归零判定与 ctxStore_ 释放之间插入，导致 UAF。 */
-    struct InFlightGuard {
-        NetEngineAcc *engine;
-        explicit InFlightGuard(NetEngineAcc *e) : engine(e)
-        {
-            std::lock_guard<std::mutex> guard(engine->inFlightMutex_);
-            ++engine->inFlightCalls_;
-        }
-        ~InFlightGuard()
-        {
-            std::lock_guard<std::mutex> guard(engine->inFlightMutex_);
-            --engine->inFlightCalls_;
-            if (engine->inFlightCalls_ == 0) {
-                engine->inFlightCv_.notify_all();
-            }
-        }
-    } inFlightGuard(this);
+    InFlightGuard inFlightGuard(*this);
     MMC_ASSERT_LOG_AND_RETURN(started_, "started_ = " << started_, MMC_NOT_STARTED);
     MMC_ASSERT_LOG_AND_RETURN(reqData != nullptr, "reqData is nullptr", MMC_INVALID_PARAM);
     MMC_ASSERT_LOG_AND_RETURN(reqDataLen != 0, "reqDataLen = " << reqDataLen, MMC_INVALID_PARAM);
@@ -306,28 +364,19 @@ Result NetEngineAcc::Call(uint32_t targetId, int16_t opCode, const char *reqData
 
     /* step2: get the link to send */
     NetLinkAccPtr link;
-    auto successful = peerLinkMap_->Find(targetId, link);
-    if (!successful || link == nullptr) {
+    if (!peerLinkMap_->Find(targetId, link) || link == nullptr) {
         return MMC_LINK_NOT_FOUND; /* need to connect */
     }
-    /* step3: copy data */
-    auto dataBuf = MmcMakeRef<ock::acc::AccDataBuffer>(reqDataLen);
-    MMC_ASSERT_LOG_AND_RETURN(dataBuf.Get() != nullptr, "dataBuf.Get() is nullptr", MMC_NEW_OBJECT_FAILED);
-    auto ret = dataBuf->AllocIfNeed();
-    MMC_ASSERT_LOG_AND_RETURN(ret, "dataBuf->AllocIfNeed() = " << ret, MMC_NEW_OBJECT_FAILED);
-    std::copy_n(reqData, reqDataLen, static_cast<char *>(dataBuf->DataPtrVoid()));
-    dataBuf->SetDataSize(reqDataLen);
+    const auto dataBuf = MakeRequestBuffer(reqData, reqDataLen);
+    MMC_ASSERT_LOG_AND_RETURN(dataBuf != nullptr, "Failed to create request buffer, bytes=" << reqDataLen << ".",
+                              MMC_NEW_OBJECT_FAILED);
 
-    /* step4: create wait handler and initialize */
-    auto waiter = MmcMakeRef<NetWaitHandler>(ctxStore_);
-    MMC_ASSERT_LOG_AND_RETURN(waiter.Get() != nullptr, "waiter.Get() is nullptr", MMC_NEW_OBJECT_FAILED);
-    auto res = waiter->Initialize();
-    MMC_ASSERT_LOG_AND_RETURN(res == MMC_OK, "res = " << res, MMC_ERROR);
-
-    /* step5: put into ctx store before sent the data to peer in case of the peer responses very fast  */
+    NetWaitHandlerPtr waiter;
     uint32_t seqNo = 0;
-    Result result = ctxStore_->PutAndGetSeqNo<NetWaitHandler>(waiter.Get(), seqNo);
-    MMC_ASSERT_LOG_AND_RETURN(result == MMC_OK, "result = " << result, result);
+    Result result = RegisterCallWaiter(waiter, seqNo);
+    if (result != MMC_OK) {
+        return result;
+    }
     PendingSeqNoGuard pendingGuard(this, targetId, seqNo);
     MMC_ASSERT_LOG_AND_RETURN(link->RealLink() != nullptr, "link->RealLink() is nullptr", MMC_ERROR);
     /* step6: send message to peer */
@@ -354,29 +403,14 @@ Result NetEngineAcc::Call(uint32_t targetId, int16_t opCode, const char *reqData
     /* check if notified by link-broken fail (HandleFailedPendingRequests called Notify with MMC_LINK_NOT_FOUND).
      * HandleFailedPendingRequests already removed the seqNo from ctxStore_ via GetSeqNoAndRemove,
      * pendingGuard destructor will call RemovePendingSeqNo as a no-op (peerId already erased). */
-    if (result == MMC_OK) {
-        int32_t notifyResult = waiter->GetResult();
-        if (notifyResult == MMC_LINK_NOT_FOUND) {
-            return MMC_LINK_NOT_FOUND;
-        }
+    if (result == MMC_OK && waiter->GetResult() == MMC_LINK_NOT_FOUND) {
+        return MMC_LINK_NOT_FOUND;
     }
 
-    /* got response data and deserialize */
-    auto &data = waiter->Data();
-    MMC_ASSERT_LOG_AND_RETURN(data.Get() != nullptr, "data.Get() is nullptr", MMC_ERROR);
-    /* set response code */
-
-    /* deserialize */
-
-    if (*respData == nullptr) {
-        *respData = (char *)malloc(data->DataLen());
-        if (*respData == nullptr) {
-            MMC_LOG_ERROR("Failed to malloc resp data length:" << data->DataLen());
-            return MMC_MALLOC_FAILED;
-        }
+    const auto copyRet = CopyResponse(waiter, respData, respDataLen);
+    if (copyRet != MMC_OK) {
+        return copyRet;
     }
-    std::copy_n(reinterpret_cast<char *>(data->DataIntPtr()), data->DataLen(), *respData);
-    respDataLen = data->DataLen();
     TraceSendRecord(opCode, TP_CURRENT_TIME_NS - startTime);
     return result;
 }

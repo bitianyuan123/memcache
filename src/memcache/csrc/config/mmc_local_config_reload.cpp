@@ -34,6 +34,33 @@ static bool ApplyLogLevelFromConfig(int32_t newLogLevel)
     return true;
 }
 
+static uint32_t ParseBatchChunkConfig(KVParser &kvParser, mmc_client_config_t &newClientConfig)
+{
+    uint32_t clientFieldMask = 0;
+    std::string chunkSizeStr;
+    if (kvParser.GetItem(ConfConstant::OCK_MMC_CLIENT_BATCH_CHUNK_SIZE.first, chunkSizeStr) == MMC_OK) {
+        uint64_t chunkSize = Configuration::ParseMemSize(chunkSizeStr);
+        if (chunkSize != UINT64_MAX) {
+            newClientConfig.batchChunkSize = chunkSize;
+            clientFieldMask |= CLIENT_CONFIG_FIELD_BATCH_CHUNK_SIZE;
+        } else {
+            MMC_LOG_ERROR("Invalid value for <" << ConfConstant::OCK_MMC_CLIENT_BATCH_CHUNK_SIZE.first
+                                                << ">: " << chunkSizeStr);
+        }
+    }
+
+    int32_t chunkCount = 0;
+    auto chunkCountValidator =
+        VIntRange::Create(ConfConstant::OCK_MMC_CLIENT_BATCH_CHUNK_COUNT.first, 1, MAX_BATCH_CHUNK_COUNT);
+    if (GetValidatedInt(ConfConstant::OCK_MMC_CLIENT_BATCH_CHUNK_COUNT.first, kvParser, chunkCountValidator,
+                        chunkCount) == FieldStatus::OK) {
+        newClientConfig.batchChunkCount = static_cast<uint32_t>(chunkCount);
+        clientFieldMask |= CLIENT_CONFIG_FIELD_BATCH_CHUNK_COUNT;
+    }
+
+    return clientFieldMask;
+}
+
 static uint32_t ParseClientConfigFields(KVParser &kvParser, mmc_client_config_t &newClientConfig)
 {
     uint32_t clientFieldMask = 0;
@@ -68,28 +95,7 @@ static uint32_t ParseClientConfigFields(KVParser &kvParser, mmc_client_config_t 
         clientFieldMask |= CLIENT_CONFIG_FIELD_AGGREGATE_NUM;
     }
 
-    std::string chunkSizeStr;
-    if (kvParser.GetItem(ConfConstant::OCK_MMC_CLIENT_BATCH_CHUNK_SIZE.first, chunkSizeStr) == MMC_OK) {
-        uint64_t chunkSize = Configuration::ParseMemSize(chunkSizeStr);
-        if (chunkSize != UINT64_MAX) {
-            newClientConfig.batchChunkSize = chunkSize;
-            clientFieldMask |= CLIENT_CONFIG_FIELD_BATCH_CHUNK_SIZE;
-        } else {
-            MMC_LOG_ERROR("Invalid value for <" << ConfConstant::OCK_MMC_CLIENT_BATCH_CHUNK_SIZE.first
-                                                << ">: " << chunkSizeStr);
-        }
-    }
-
-    int32_t chunkCount = 0;
-    auto chunkCountValidator =
-        VIntRange::Create(ConfConstant::OCK_MMC_CLIENT_BATCH_CHUNK_COUNT.first, 1, MAX_BATCH_CHUNK_COUNT);
-    if (GetValidatedInt(ConfConstant::OCK_MMC_CLIENT_BATCH_CHUNK_COUNT.first, kvParser, chunkCountValidator,
-                        chunkCount) == FieldStatus::OK) {
-        newClientConfig.batchChunkCount = static_cast<uint32_t>(chunkCount);
-        clientFieldMask |= CLIENT_CONFIG_FIELD_BATCH_CHUNK_COUNT;
-    }
-
-    return clientFieldMask;
+    return clientFieldMask | ParseBatchChunkConfig(kvParser, newClientConfig);
 }
 
 bool ReloadLocalConfigFromFile(const std::string &configFilePath, time_t &lastConfigMtime)

@@ -698,6 +698,41 @@ Result MmcRestApiFacade::BuildSegmentRemaining(nlohmann::json &result) const
     return MMC_OK;
 }
 
+namespace {
+std::vector<uint32_t> ResolveDrainTargets(const MmcMetaMgrProxyPtr &metaMgrProxy,
+                                          const std::vector<std::string> &targetNodeLabels)
+{
+    // 目标节点：可传多个 label，取并集；为空则由 manager 自动选择
+    std::vector<uint32_t> dstRanks;
+    for (const auto &target : targetNodeLabels) {
+        std::vector<uint32_t> ranks;
+        Result targetRet = metaMgrProxy->ResolveRanksByNodeLabel(target, ranks);
+        if (targetRet != MMC_OK) {
+            MMC_LOG_WARN("DrainJob: target node_label[" << target << "] resolve failed, ret=" << targetRet);
+            continue;
+        }
+        dstRanks.insert(dstRanks.end(), ranks.begin(), ranks.end());
+    }
+    std::sort(dstRanks.begin(), dstRanks.end());
+    dstRanks.erase(std::unique(dstRanks.begin(), dstRanks.end()), dstRanks.end());
+    return dstRanks;
+}
+
+Result ResolveDrainSource(const MmcMetaMgrProxyPtr &metaMgrProxy, const std::string &nodeLabel,
+                          std::vector<uint32_t> &srcRanks, nlohmann::json &result)
+{
+    const Result ret = metaMgrProxy->ResolveRanksByNodeLabel(nodeLabel, srcRanks);
+    if (ret != MMC_OK || srcRanks.empty()) {
+        const Result errRet = (ret == MMC_OK) ? static_cast<Result>(MMC_UNMATCHED_KEY) : ret;
+        MMC_LOG_WARN("DrainJob: no rank matches node_label[" << nodeLabel << "], ret=" << errRet);
+        result["success"] = false;
+        result["message"] = "no rank matches node_label[" + nodeLabel + "]";
+        return errRet;
+    }
+    return MMC_OK;
+}
+} // namespace
+
 Result MmcRestApiFacade::DrainJob(const std::string &nodeLabel, const std::vector<std::string> &targetNodeLabels,
                                   uint32_t maxConcurrency, nlohmann::json &result)
 {
@@ -715,28 +750,12 @@ Result MmcRestApiFacade::DrainJob(const std::string &nodeLabel, const std::vecto
 
     // 选源：只按 node_label 精确匹配
     std::vector<uint32_t> srcRanks;
-    Result ret = metaMgrProxy->ResolveRanksByNodeLabel(nodeLabel, srcRanks);
-    if (ret != MMC_OK || srcRanks.empty()) {
-        const Result errRet = (ret == MMC_OK) ? static_cast<Result>(MMC_UNMATCHED_KEY) : ret;
-        MMC_LOG_WARN("DrainJob: no rank matches node_label[" << nodeLabel << "], ret=" << errRet);
-        result["success"] = false;
-        result["message"] = "no rank matches node_label[" + nodeLabel + "]";
-        return errRet;
+    Result ret = ResolveDrainSource(metaMgrProxy, nodeLabel, srcRanks, result);
+    if (ret != MMC_OK) {
+        return ret;
     }
 
-    // 目标节点：可传多个 label，取并集；为空则由 manager 自动选择
-    std::vector<uint32_t> dstRanks;
-    for (const auto &target : targetNodeLabels) {
-        std::vector<uint32_t> ranks;
-        Result targetRet = metaMgrProxy->ResolveRanksByNodeLabel(target, ranks);
-        if (targetRet != MMC_OK) {
-            MMC_LOG_WARN("DrainJob: target node_label[" << target << "] resolve failed, ret=" << targetRet);
-            continue;
-        }
-        dstRanks.insert(dstRanks.end(), ranks.begin(), ranks.end());
-    }
-    std::sort(dstRanks.begin(), dstRanks.end());
-    dstRanks.erase(std::unique(dstRanks.begin(), dstRanks.end()), dstRanks.end());
+    const auto dstRanks = ResolveDrainTargets(metaMgrProxy, targetNodeLabels);
 
     if (!targetNodeLabels.empty() && dstRanks.empty()) {
         result["message"] = "no rank matches target_node_labels";
@@ -862,54 +881,53 @@ Result MmcRestApiFacade::QueryDrainJob(const std::string &drainId, nlohmann::jso
     return MMC_OK;
 }
 
-Result MmcRestApiFacade::BuildMetricsSummary(bool serviceReady, std::string &result) const
-{
-    (void)serviceReady;
+struct MmcRestApiFacade::MetricsData {
     std::vector<RestSegmentSnapshot> segments;
-    Result ret = GetAllSegmentSnapshots(segments);
+    size_t keyCount{0};
+    MmcMetaMetricSnapshot snapshot;
+    RestUsageSnapshot hbmUsage;
+    RestUsageSnapshot dramUsage;
+    RestUsageSnapshot ssdUsage;
+};
+
+Result MmcRestApiFacade::CollectMetrics(MetricsData &data, const char *caller) const
+{
+    Result ret = GetAllSegmentSnapshots(data.segments);
     if (ret != MMC_OK) {
         return ret;
     }
 
-    size_t keyCount = 0;
-    ret = GetKeyCount(keyCount);
+    ret = GetKeyCount(data.keyCount);
     if (ret != MMC_OK) {
         return ret;
     }
 
     MmcMetaMetricManager &metricManager = MmcMetaMetricManager::GetInstance();
-    metricManager.SetKeyCount(keyCount);
-    const MmcMetaMetricSnapshot metricSnapshot = metricManager.GetSnapshot();
-    RestUsageSnapshot hbmUsage;
-    RestUsageSnapshot dramUsage;
-    RestUsageSnapshot ssdUsage;
-    ret = BuildUsageFromMedium(segments, kLowerMediumHbm, hbmUsage);
+    metricManager.SetKeyCount(data.keyCount);
+    data.snapshot = metricManager.GetSnapshot();
+    ret = BuildUsageFromMedium(data.segments, kLowerMediumHbm, data.hbmUsage);
     if (ret != MMC_OK) {
-        MMC_LOG_WARN("BuildUsageFromMedium HBM failed in BuildMetricsSummary, ret=" << ret);
+        MMC_LOG_WARN("BuildUsageFromMedium HBM failed in " << caller << ", ret=" << ret);
         return ret;
     }
-    ret = BuildUsageFromMedium(segments, kLowerMediumDram, dramUsage);
+    ret = BuildUsageFromMedium(data.segments, kLowerMediumDram, data.dramUsage);
     if (ret != MMC_OK) {
-        MMC_LOG_WARN("BuildUsageFromMedium DRAM failed in BuildMetricsSummary, ret=" << ret);
+        MMC_LOG_WARN("BuildUsageFromMedium DRAM failed in " << caller << ", ret=" << ret);
         return ret;
     }
     // SSD usage 可能为空（未配置 SSD），不阻塞流程
-    ret = BuildSsdUsageFromUbsIo(ssdUsage);
+    ret = BuildSsdUsageFromUbsIo(data.ssdUsage);
     if (ret != MMC_OK) {
-        MMC_LOG_WARN("BuildSsdUsageFromUbsIo failed in BuildMetricsSummary, ret=" << ret);
+        MMC_LOG_WARN("BuildSsdUsageFromUbsIo failed in " << caller << ", ret=" << ret);
     }
+    return MMC_OK;
+}
 
-    std::ostringstream oss;
-    oss << "keys=" << keyCount << " evict=" << metricSnapshot.evictCount << " rewarm=" << metricSnapshot.rewarmCount
-        << " rewarm_fail=" << metricSnapshot.rewarmFailCount
-        << " rewarm_bytes_total=" << metricSnapshot.rewarmBytesCount
-        << " rewarm_bytes_current=" << metricSnapshot.rewarmBytesCurrent
-        << " flush_blobs=" << metricSnapshot.asyncFlushBlobAdded
-        << " flush_bytes=" << metricSnapshot.asyncFlushBlobBytes << " get_hit_dram=" << metricSnapshot.getHitDramCount
-        << " get_hit_ssd=" << metricSnapshot.getHitSsdCount << " query_hit_keys=" << metricSnapshot.queryHitKeysCount
-        << " hbm_used=" << BuildUsedText(hbmUsage) << " dram_used=" << BuildUsedText(dramUsage)
-        << " ssd_used=" << BuildUsedText(ssdUsage) << " alloc_req=" << metricSnapshot.allocRequestCount
-        << " alloc_success=" << metricSnapshot.allocSuccessCount << " alloc_fail=" << metricSnapshot.allocFailureCount
+namespace {
+void AppendObjectOperationSummary(std::ostringstream &oss, const MmcMetaMetricSnapshot &metricSnapshot)
+{
+    oss << " alloc_req=" << metricSnapshot.allocRequestCount << " alloc_success=" << metricSnapshot.allocSuccessCount
+        << " alloc_fail=" << metricSnapshot.allocFailureCount
         << " local_first_fallback=" << metricSnapshot.localFirstFallbackCount
         << " batch_alloc_req=" << metricSnapshot.batchAllocRequestCount
         << " batch_alloc_success=" << metricSnapshot.batchAllocSuccessCount
@@ -938,8 +956,12 @@ Result MmcRestApiFacade::BuildMetricsSummary(bool serviceReady, std::string &res
         << " batch_update_state_req=" << metricSnapshot.batchUpdateStateRequestCount
         << " batch_update_state_success=" << metricSnapshot.batchUpdateStateSuccessCount
         << " batch_update_state_fail=" << metricSnapshot.batchUpdateStateFailureCount
-        << " batch_update_state_not_found=" << metricSnapshot.batchUpdateStateNotFoundCount
-        << " query_req=" << metricSnapshot.queryRequestCount << " query_success=" << metricSnapshot.querySuccessCount
+        << " batch_update_state_not_found=" << metricSnapshot.batchUpdateStateNotFoundCount;
+}
+
+void AppendLookupSummary(std::ostringstream &oss, const MmcMetaMetricSnapshot &metricSnapshot)
+{
+    oss << " query_req=" << metricSnapshot.queryRequestCount << " query_success=" << metricSnapshot.querySuccessCount
         << " query_fail=" << metricSnapshot.queryFailureCount
         << " query_not_found=" << metricSnapshot.queryNotFoundCount
         << " batch_query_req=" << metricSnapshot.batchQueryRequestCount
@@ -961,61 +983,10 @@ Result MmcRestApiFacade::BuildMetricsSummary(bool serviceReady, std::string &res
         << " mount_fail=" << metricSnapshot.mountFailureCount << " unmount_req=" << metricSnapshot.unmountRequestCount
         << " unmount_success=" << metricSnapshot.unmountSuccessCount
         << " unmount_fail=" << metricSnapshot.unmountFailureCount;
-    if (MmcMetaMetricManager::IsPerRankEnabled()) {
-        AppendPerRankText(oss, "evict_by_rank", metricSnapshot.evictCountByRank);
-        AppendPerRankText(oss, "get_hit_dram_by_rank", metricSnapshot.getHitDramCountByRank);
-        AppendPerRankText(oss, "get_hit_ssd_by_rank", metricSnapshot.getHitSsdCountByRank);
-        AppendPerRankText(oss, "rewarm_by_rank", metricSnapshot.rewarmCountByRank);
-        AppendPerRankText(oss, "rewarm_fail_by_rank", metricSnapshot.rewarmFailCountByRank);
-        AppendPerRankText(oss, "rewarm_bytes_by_rank", metricSnapshot.rewarmBytesByRank);
-        AppendPerRankText(oss, "rewarm_bytes_current_by_rank", metricSnapshot.rewarmBytesCurrentByRank);
-        AppendPerRankText(oss, "flush_blobs_by_rank", metricSnapshot.asyncFlushBlobAddedByRank);
-        AppendPerRankText(oss, "flush_bytes_by_rank", metricSnapshot.asyncFlushBlobBytesByRank);
-    }
-    result = oss.str();
-    return MMC_OK;
 }
 
-Result MmcRestApiFacade::BuildPrometheusMetrics(bool serviceReady, std::string &result) const
+void AppendRankMetrics(std::ostringstream &oss, const MmcMetaMetricSnapshot &metricSnapshot)
 {
-    (void)serviceReady;
-    std::vector<RestSegmentSnapshot> segments;
-    Result ret = GetAllSegmentSnapshots(segments);
-    if (ret != MMC_OK) {
-        return ret;
-    }
-
-    size_t keyCount = 0;
-    ret = GetKeyCount(keyCount);
-    if (ret != MMC_OK) {
-        return ret;
-    }
-
-    MmcMetaMetricManager &metricManager = MmcMetaMetricManager::GetInstance();
-    metricManager.SetKeyCount(keyCount);
-    const MmcMetaMetricSnapshot metricSnapshot = metricManager.GetSnapshot();
-
-    RestUsageSnapshot hbmUsage;
-    RestUsageSnapshot dramUsage;
-    RestUsageSnapshot ssdUsage;
-    ret = BuildUsageFromMedium(segments, kLowerMediumHbm, hbmUsage);
-    if (ret != MMC_OK) {
-        MMC_LOG_WARN("BuildUsageFromMedium HBM failed in BuildPrometheusMetrics, ret=" << ret);
-        return ret;
-    }
-    ret = BuildUsageFromMedium(segments, kLowerMediumDram, dramUsage);
-    if (ret != MMC_OK) {
-        MMC_LOG_WARN("BuildUsageFromMedium DRAM failed in BuildPrometheusMetrics, ret=" << ret);
-        return ret;
-    }
-    // SSD usage 可能为空（未配置 SSD），不阻塞流程
-    ret = BuildSsdUsageFromUbsIo(ssdUsage);
-    if (ret != MMC_OK) {
-        MMC_LOG_WARN("BuildSsdUsageFromUbsIo failed in BuildPrometheusMetrics, ret=" << ret);
-    }
-
-    std::ostringstream oss;
-
     // per-rank internal counters (SimplePerRankCounter, not in registry)
     if (MmcMetaMetricManager::IsPerRankEnabled()) {
         AppendPerRankPrometheus(oss, "memcache_evict_operations_total", metricSnapshot.evictCountByRank);
@@ -1033,8 +1004,10 @@ Result MmcRestApiFacade::BuildPrometheusMetrics(bool serviceReady, std::string &
     if (MmcMetaMetricManager::IsPerRankEnabled()) {
         MmcMetaMetricManager::GetInstance().AppendRestApiPerRankMetrics(oss);
     }
+}
 
-    // segment + medium capacity (not in registry)
+void AppendSegmentMetrics(std::ostringstream &oss, const std::vector<RestSegmentSnapshot> &segments)
+{
     AppendMetricHeader(oss, "memcache_segment_capacity_bytes", "Segment total capacity in bytes", "gauge");
     for (size_t i = 0; i < segments.size(); ++i) {
         AppendLabeledMetricValue(oss, "memcache_segment_capacity_bytes", "segment", segments[i].segmentName,
@@ -1051,6 +1024,11 @@ Result MmcRestApiFacade::BuildPrometheusMetrics(bool serviceReady, std::string &
         AppendLabeledMetricValue(oss, "memcache_segment_fragmentation_bytes", "segment", segments[i].segmentName,
                                  segments[i].fragmentationBytes);
     }
+}
+
+void AppendMediumMetrics(std::ostringstream &oss, const RestUsageSnapshot &hbmUsage, const RestUsageSnapshot &dramUsage,
+                         const RestUsageSnapshot &ssdUsage)
+{
     AppendMetricHeader(oss, "memcache_total_capacity_bytes", "Total capacity by medium in bytes", "gauge");
     AppendLabeledMetricValue(oss, "memcache_total_capacity_bytes", "medium", kLowerMediumHbm, hbmUsage.totalBytes);
     AppendLabeledMetricValue(oss, "memcache_total_capacity_bytes", "medium", kLowerMediumDram, dramUsage.totalBytes);
@@ -1063,7 +1041,10 @@ Result MmcRestApiFacade::BuildPrometheusMetrics(bool serviceReady, std::string &
     if (ssdUsage.totalBytes > 0 || ssdUsage.usedBytes > 0) {
         AppendLabeledMetricValue(oss, "memcache_allocated_bytes", "medium", kLowerMediumSsd, ssdUsage.usedBytes);
     }
+}
 
+void AppendObjectOperationMetrics(std::ostringstream &oss, const MmcMetaMetricSnapshot &metricSnapshot)
+{
     AppendOperationMetrics(oss, "alloc", "Alloc", metricSnapshot.allocRequestCount, metricSnapshot.allocSuccessCount,
                            metricSnapshot.allocFailureCount);
     AppendMetricHeader(oss, "memcache_local_first_fallback_total",
@@ -1090,6 +1071,10 @@ Result MmcRestApiFacade::BuildPrometheusMetrics(bool serviceReady, std::string &
     AppendOperationMetrics(oss, "batch_update_state", "BatchUpdateState", metricSnapshot.batchUpdateStateRequestCount,
                            metricSnapshot.batchUpdateStateSuccessCount, metricSnapshot.batchUpdateStateFailureCount,
                            true, metricSnapshot.batchUpdateStateNotFoundCount);
+}
+
+void AppendLookupMetrics(std::ostringstream &oss, const MmcMetaMetricSnapshot &metricSnapshot)
+{
     AppendOperationMetrics(oss, "query", "Query", metricSnapshot.queryRequestCount, metricSnapshot.querySuccessCount,
                            metricSnapshot.queryFailureCount, true, metricSnapshot.queryNotFoundCount);
     AppendOperationMetrics(oss, "batch_query", "BatchQuery", metricSnapshot.batchQueryRequestCount,
@@ -1107,11 +1092,16 @@ Result MmcRestApiFacade::BuildPrometheusMetrics(bool serviceReady, std::string &
                            metricSnapshot.mountFailureCount);
     AppendOperationMetrics(oss, "unmount", "Unmount", metricSnapshot.unmountRequestCount,
                            metricSnapshot.unmountSuccessCount, metricSnapshot.unmountFailureCount);
+}
+
+void AppendCacheMetrics(std::ostringstream &oss, const MmcMetaMetricSnapshot &metricSnapshot, size_t keyCount,
+                        const MmcMetaManagerPtr &metaManager)
+{
     AppendMetricHeader(oss, "memcache_evict_operations_total", "Total number of eviction operations", "counter");
     AppendMetricValue(oss, "memcache_evict_operations_total", metricSnapshot.evictCount);
     AppendMetricHeader(oss, "memcache_evict_running", "Whether eviction (GC) is currently running (1=yes, 0=no)",
                        "gauge");
-    AppendMetricValue(oss, "memcache_evict_running", metaManager_ != nullptr && metaManager_->IsEvictRunning() ? 1 : 0);
+    AppendMetricValue(oss, "memcache_evict_running", metaManager != nullptr && metaManager->IsEvictRunning() ? 1 : 0);
     AppendMetricHeader(oss, "memcache_flush_blobs_total", "Total number of SSD blobs registered via async flush",
                        "counter");
     AppendMetricValue(oss, "memcache_flush_blobs_total", metricSnapshot.asyncFlushBlobAdded);
@@ -1136,9 +1126,10 @@ Result MmcRestApiFacade::BuildPrometheusMetrics(bool serviceReady, std::string &
     AppendMetricValue(oss, "memcache_rewarm_bytes_current", metricSnapshot.rewarmBytesCurrent);
     AppendMetricHeader(oss, "memcache_stored_keys", "Current number of stored keys", "gauge");
     AppendMetricValue(oss, "memcache_stored_keys", keyCount);
+}
 
-    const kv_event::KvEventStats kvStats =
-        metaManager_ != nullptr ? metaManager_->GetKvEventStats() : kv_event::KvEventStats{};
+void AppendKvEventMetrics(std::ostringstream &oss, const kv_event::KvEventStats &kvStats)
+{
     AppendMetricHeader(oss, "memcache_kv_events_published_total", "Total KV cache events published", "counter");
     AppendMetricValue(oss, "memcache_kv_events_published_total", kvStats.publishedEvents);
     AppendMetricHeader(oss, "memcache_kv_events_published_by_type_total",
@@ -1180,6 +1171,64 @@ Result MmcRestApiFacade::BuildPrometheusMetrics(bool serviceReady, std::string &
     AppendMetricValue(oss, "memcache_kv_events_publisher_active", kvStats.publisherActive ? 1 : 0);
     AppendMetricHeader(oss, "memcache_kv_events_last_sequence", "Last published KV event ZMQ sequence", "gauge");
     AppendMetricValue(oss, "memcache_kv_events_last_sequence", kvStats.lastSequence);
+}
+} // namespace
+
+Result MmcRestApiFacade::BuildMetricsSummary(bool serviceReady, std::string &result) const
+{
+    (void)serviceReady;
+    MetricsData data;
+    const Result ret = CollectMetrics(data, __func__);
+    if (ret != MMC_OK) {
+        return ret;
+    }
+    const auto &metricSnapshot = data.snapshot;
+    std::ostringstream oss;
+    oss << "keys=" << data.keyCount << " evict=" << metricSnapshot.evictCount
+        << " rewarm=" << metricSnapshot.rewarmCount << " rewarm_fail=" << metricSnapshot.rewarmFailCount
+        << " rewarm_bytes_total=" << metricSnapshot.rewarmBytesCount
+        << " rewarm_bytes_current=" << metricSnapshot.rewarmBytesCurrent
+        << " flush_blobs=" << metricSnapshot.asyncFlushBlobAdded
+        << " flush_bytes=" << metricSnapshot.asyncFlushBlobBytes << " get_hit_dram=" << metricSnapshot.getHitDramCount
+        << " get_hit_ssd=" << metricSnapshot.getHitSsdCount << " query_hit_keys=" << metricSnapshot.queryHitKeysCount
+        << " hbm_used=" << BuildUsedText(data.hbmUsage) << " dram_used=" << BuildUsedText(data.dramUsage)
+        << " ssd_used=" << BuildUsedText(data.ssdUsage);
+    AppendObjectOperationSummary(oss, metricSnapshot);
+    AppendLookupSummary(oss, metricSnapshot);
+    if (MmcMetaMetricManager::IsPerRankEnabled()) {
+        AppendPerRankText(oss, "evict_by_rank", metricSnapshot.evictCountByRank);
+        AppendPerRankText(oss, "get_hit_dram_by_rank", metricSnapshot.getHitDramCountByRank);
+        AppendPerRankText(oss, "get_hit_ssd_by_rank", metricSnapshot.getHitSsdCountByRank);
+        AppendPerRankText(oss, "rewarm_by_rank", metricSnapshot.rewarmCountByRank);
+        AppendPerRankText(oss, "rewarm_fail_by_rank", metricSnapshot.rewarmFailCountByRank);
+        AppendPerRankText(oss, "rewarm_bytes_by_rank", metricSnapshot.rewarmBytesByRank);
+        AppendPerRankText(oss, "rewarm_bytes_current_by_rank", metricSnapshot.rewarmBytesCurrentByRank);
+        AppendPerRankText(oss, "flush_blobs_by_rank", metricSnapshot.asyncFlushBlobAddedByRank);
+        AppendPerRankText(oss, "flush_bytes_by_rank", metricSnapshot.asyncFlushBlobBytesByRank);
+    }
+    result = oss.str();
+    return MMC_OK;
+}
+
+Result MmcRestApiFacade::BuildPrometheusMetrics(bool serviceReady, std::string &result) const
+{
+    (void)serviceReady;
+    MetricsData data;
+    const Result ret = CollectMetrics(data, __func__);
+    if (ret != MMC_OK) {
+        return ret;
+    }
+    const auto &metricSnapshot = data.snapshot;
+    std::ostringstream oss;
+    AppendRankMetrics(oss, metricSnapshot);
+    AppendSegmentMetrics(oss, data.segments);
+    AppendMediumMetrics(oss, data.hbmUsage, data.dramUsage, data.ssdUsage);
+    AppendObjectOperationMetrics(oss, metricSnapshot);
+    AppendLookupMetrics(oss, metricSnapshot);
+    AppendCacheMetrics(oss, metricSnapshot, data.keyCount, metaManager_);
+    const kv_event::KvEventStats kvStats =
+        metaManager_ != nullptr ? metaManager_->GetKvEventStats() : kv_event::KvEventStats{};
+    AppendKvEventMetrics(oss, kvStats);
     AppendClientMetrics(oss);
 
     result = oss.str();

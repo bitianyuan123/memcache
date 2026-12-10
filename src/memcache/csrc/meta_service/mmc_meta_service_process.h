@@ -45,6 +45,11 @@ public:
     int MainForPython();
 
 private:
+    int StartLeaderElection();
+
+    int InitDiagnostics();
+    void WaitForExitSignal();
+
     static bool CheckIsRunning();
     int LoadConfig();
     int ValidateConfig() const;
