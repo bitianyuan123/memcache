@@ -1,0 +1,34 @@
+name: pr_security_scan
+
+on:
+  pull_request_target:
+    types: [open, update, reopen]
+    branches: [master, release/*]
+
+stages:
+  security_scan:
+    name: Security Scan
+    jobs:
+      SCA:
+        permissions:
+          repository: read
+          id-token: write
+        name: SCA
+        runs-on: [ self-hosted, default, x86, cpu=16 ]
+        steps:
+          - name: Run SCA
+            uses: openlibing/sca-action/sca-pr-action@v1.0.0
+            with:
+              project-name: BeiMing
+
+      Antipoison:
+        permissions:
+          repository: read
+          id-token: write
+        name: Antipoison
+        runs-on: [ self-hosted, default, x86, cpu=16 ]
+        steps:
+          - name: Run Antipoison
+            uses: openlibing/malicious-code-scan-action/malicious-code-pr-scan-action@v1.0.0
+            with:
+              project-name: BeiMing

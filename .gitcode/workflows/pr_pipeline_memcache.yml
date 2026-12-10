@@ -11,7 +11,7 @@ concurrency:
 
 # ========== 触发事件 ==========
 on:
-  pull_request_target:
+  pull_request:
     types: [open, update, reopen]
     branches: [master, release/*]
   pr_comment:
@@ -26,8 +26,6 @@ on:
 env:
   py_version: "cp311-cp311"
   IS_MANYLINUX: TRUE
-  pr_id: ${{ atomgit.event.pull_request.number }}
-  IS_PR_EVENT: ${{ contains('pull_request_target,pull_request_comment,MR,Note', atomgit.event_name) }}
 
 stages :
 # ---------- Stage 1: 静态检查 ----------
@@ -52,9 +50,6 @@ stages :
         steps:
           - name: Checkout Repository
             uses: checkout
-            with:
-              allow-unsafe-pr-checkout: true
-              ref: refs/merge-requests/${{ env.pr_id }}/merge
 
           - name: Setup Python
             run: |
@@ -80,55 +75,16 @@ stages :
           - name: Run Pre Commit
             uses: openlibing/pre-commit-action@v1.0.0
 
-      # 1.3 软件组成分析
-      SCA:
-        permissions:
-          repository: read
-          id-token: write
-        name: SCA
-        runs-on: [ self-hosted, default, x86, cpu=16 ]
-        steps:
-          - name: Checkout Repository
-            uses: checkout
-            with:
-              allow-unsafe-pr-checkout: true
-              ref: refs/merge-requests/${{ env.pr_id }}/merge
-
-          - name: Run SCA
-            uses: openlibing/sca-action/sca-pr-action@v1.0.0
-            with:
-              project-name: BeiMing
-
-      # 1.4 恶意代码扫描
-      Antipoison:
-        permissions:
-          repository: read
-          id-token: write
-        name: Antipoison
-        runs-on: [ self-hosted, default, x86, cpu=16 ]
-        steps:
-          - name: Checkout Repository
-            uses: checkout
-            with:
-              allow-unsafe-pr-checkout: true
-              ref: refs/merge-requests/${{ env.pr_id }}/merge
-
-          - name: Run Antipoison
-            uses: openlibing/malicious-code-scan-action/malicious-code-pr-scan-action@v1.0.0
-            with:
-              project-name: BeiMing
-
       function_complexity:
         name: Lizard
-        if: ${{ atomgit.event_name == 'MR' || atomgit.event_name == 'pull_request_target' }}
+        if: ${{ atomgit.event_name == 'MR' || atomgit.event_name == 'pull_request' }}
         runs-on: [ self-hosted, default, x86, cpu=2 ]
         container:
           image: swr.cn-north-4.myhuaweicloud.com/memfabric-hybrid/memfabric-hybrid_x86:multi_python_v2
         steps:
-          - name: Checkout target commit
+          - name: Checkout Repository
             uses: checkout
             with:
-              ref: ${{ atomgit.event.pull_request.base.sha }}
               fetch-depth: 0
 
           - name: Use bundled Python
@@ -138,9 +94,14 @@ stages :
             run: python3 -m pip install --index-url https://pypi.tuna.tsinghua.edu.cn/simple lizard==1.26.1
 
           - name: Run Lizard
+            env:
+              PR_BASE_REF: ${{ atomgit.event.pull_request.base.ref }}
+              PR_BASE_SHA: ${{ atomgit.event.pull_request.base.sha }}
             run: |
-              git fetch --no-tags origin "refs/merge-requests/${pr_id:?}/merge"
-              python3 .gitcode/workflows/scripts/lizard_pr.py HEAD FETCH_HEAD
+              if ! git cat-file -e "${PR_BASE_SHA:?}^{commit}" 2>/dev/null; then
+                git fetch --no-tags origin "refs/heads/${PR_BASE_REF:?}"
+              fi
+              python3 .gitcode/workflows/scripts/lizard_pr.py "$PR_BASE_SHA" HEAD
 
 # ---------- Stage 2: 构建与单元测试 ----------
   stage_2:
@@ -155,8 +116,6 @@ stages :
           - name: Checkout Repository
             uses: checkout
             with:
-              allow-unsafe-pr-checkout: true
-              ref: refs/merge-requests/${{ env.pr_id }}/merge
               submodules: recursive
 
           - name: Build
@@ -181,8 +140,6 @@ stages :
           - name: Checkout Repository
             uses: checkout
             with:
-              allow-unsafe-pr-checkout: true
-              ref: refs/merge-requests/${{ env.pr_id }}/merge
               submodules: recursive
 
           - name: Run Unit Tests
@@ -203,7 +160,7 @@ stages :
               cp ./bin/gcover_report/test_detail.xml ./coverage/result/
 
           - name: Upload UT Coverage Report
-            if: ${{ always() && env.IS_PR_EVENT == 'true' }}
+            if: ${{ always() }}
             uses: upload-artifact
             with:
               name: coverage-report
