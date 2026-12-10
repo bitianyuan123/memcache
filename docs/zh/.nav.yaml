@@ -48,6 +48,7 @@ nav:
           - 部署HA集群（etcd方案，推荐）: user_guide/deployment_guide/怎么部署一个memcache的HA集群-etcd方案.md
           - 部署HA集群（K8s方案）: user_guide/deployment_guide/怎么部署一个memcache的HA集群.md
           - 集群的扩缩容: user_guide/deployment_guide/集群的扩缩容.md
+          - 独立部署指南: user_guide/deployment_guide/独立部署指南.md
           - 池化使能950DT和950PR的UB和UBoE: user_guide/deployment_guide/池化使能950DT和950PR的UB和UBoE.md
           - 扩大A3可用内存空间: user_guide/deployment_guide/MemCache扩大A3可用内存空间.md
           - 安装wheel包: install_whl.md
