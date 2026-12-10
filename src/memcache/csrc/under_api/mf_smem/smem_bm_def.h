@@ -102,6 +102,16 @@ typedef struct {
 } smem_tls_config;
 typedef smem_tls_config smem_tls_config_t;
 
+/**
+ * @brief Deployment mode of the local service
+ */
+typedef enum {
+    SMEM_BM_DEPLOYMENT_MODE_IN_PROCESS = 0, /* proxy and memory provider run in the same process */
+    SMEM_BM_DEPLOYMENT_MODE_STANDALONE,     /* proxy and memory provider run in separate processes */
+
+    SMEM_BM_DEPLOYMENT_MODE_BUTT
+} smem_bm_deployment_mode;
+
 typedef struct {
     uint32_t initTimeout;             /* func smem_bm_init timeout, default 120s (min=1, max=SMEM_BM_TIMEOUT_MAX) */
     uint32_t createTimeout;           /* func smem_bm_create timeout, default 120s (min=1, max=SMEM_BM_TIMEOUT_MAX) */
@@ -129,6 +139,7 @@ typedef struct {
     char tag[32];                    /* tag of bm, eg:tag_1 */
     char tagOpInfo[256];             /* optype of tag to tag, eg: tag1:DEVICE_SDMA:tag1,tag1:DEVICE_RDMA:tag2 */
     int dramShmFd;
+    smem_bm_deployment_mode deploymentMode; /* deployment mode, default SMEM_BM_DEPLOYMENT_MODE_IN_PROCESS */
 } smem_bm_create_option_t;
 
 typedef struct {

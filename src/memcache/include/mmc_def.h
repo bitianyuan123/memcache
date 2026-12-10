@@ -150,7 +150,8 @@ typedef struct {
     char tag[MMC_TAG_SIZE];
     bool reserved; // Retains the local service configuration layout.
     // 追加在末尾：避免破坏既有 positional aggregate 初始化
-    char nodeLabel[PROTOCOL_SIZE]; // Node label for drain (one label may cover several ranks)
+    char nodeLabel[PROTOCOL_SIZE];      // Node label for drain (one label may cover several ranks)
+    char deploymentMode[PROTOCOL_SIZE]; // Deployment mode: "in_process"(default), "standalone"
 } mmc_local_service_config_t;
 
 typedef struct {

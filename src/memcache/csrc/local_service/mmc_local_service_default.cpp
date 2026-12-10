@@ -285,10 +285,12 @@ Result MmcLocalServiceDefault::InitBm()
 {
     uint32_t initFlags = options_.flags;
     const std::string protocol(options_.dataOpType);
-    MMC_RETURN_ERROR(
-        MmcSmemBmHelper::ResolveSmemBmFlags(protocol, options_.localDRAMSize, options_.localHBMSize, initFlags),
-        "Invalid protocol and memory config, protocol=" << protocol << ", dramSize=" << options_.localDRAMSize
-                                                        << ", hbmSize=" << options_.localHBMSize);
+    const std::string deploymentMode(options_.deploymentMode);
+    MMC_RETURN_ERROR(MmcSmemBmHelper::ResolveSmemBmFlags(protocol, options_.localDRAMSize, options_.localHBMSize,
+                                                         initFlags, deploymentMode == "standalone"),
+                     "Invalid protocol and memory config, protocol=" << protocol
+                                                                     << ", dramSize=" << options_.localDRAMSize
+                                                                     << ", hbmSize=" << options_.localHBMSize);
     mmc_bm_init_config_t initConfig = {.deviceId = options_.deviceId,
                                        .worldSize = options_.worldSize,
                                        .ipPort = options_.bmIpPort,
@@ -311,7 +313,8 @@ Result MmcLocalServiceDefault::InitBm()
                                            .localMaxDRAMSize = options_.localMaxDRAMSize,
                                            .localHBMSize = options_.localHBMSize,
                                            .localMaxHBMSize = options_.localMaxHBMSize,
-                                           .flags = createFlags};
+                                           .flags = createFlags,
+                                           .deploymentMode = deploymentMode};
 
     MmcBmProxyPtr bmProxy = MmcBmProxyFactory::GetInstance("bmProxyDefault");
     MMC_ASSERT_LOG_AND_RETURN(bmProxy != nullptr, "bmProxy is nullptr", MMC_ERROR);

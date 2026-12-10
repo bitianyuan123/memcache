@@ -95,9 +95,8 @@ TEST_F(TestMmcConfiguration, NodeLabelBoundaries)
     EXPECT_FALSE(clientConfig.SetWithTypeAutoConvert(key, std::string("a\0b", 3)));
 }
 
-// 独立部署启动差异：standalone 时协议自动补 host_shm 前缀（LocalService 与 Client 两侧一致）；
-// 显式配置 host_shm:xxx 或 in_process 模式保持原始协议不变。
-TEST_F(TestMmcConfiguration, StandaloneDeploymentPrefixedProtocol)
+// 独立部署启动差异：standalone 不再改写协议，部署模式单独透传，由 MemFabric 推导 host_shm 数据通路。
+TEST_F(TestMmcConfiguration, StandaloneDeploymentKeepsProtocol)
 {
     auto config = CreateLocalConfigWithCurrentDefaults();
     SafeCopy("device_rdma", config.protocol, sizeof(config.protocol));
@@ -107,11 +106,12 @@ TEST_F(TestMmcConfiguration, StandaloneDeploymentPrefixedProtocol)
     ASSERT_TRUE(clientConfig.Setup(&config));
     mmc_local_service_config_t serviceConfig{};
     clientConfig.GetLocalServiceConfig(serviceConfig);
-    EXPECT_STREQ(serviceConfig.dataOpType, "host_shm:device_rdma");
+    EXPECT_STREQ(serviceConfig.dataOpType, "device_rdma");
+    EXPECT_STREQ(serviceConfig.deploymentMode, "standalone");
 
     mmc_client_config_t clientConfigRes{};
     clientConfig.GetClientConfig(clientConfigRes);
-    EXPECT_STREQ(clientConfigRes.dataOpType, "host_shm:device_rdma");
+    EXPECT_STREQ(clientConfigRes.dataOpType, "device_rdma");
 
     auto explicitConfig = CreateLocalConfigWithCurrentDefaults();
     SafeCopy("host_shm:device_rdma", explicitConfig.protocol, sizeof(explicitConfig.protocol));
@@ -129,6 +129,7 @@ TEST_F(TestMmcConfiguration, StandaloneDeploymentPrefixedProtocol)
     mmc_local_service_config_t inProcessServiceConfig{};
     inProcessClientConfig.GetLocalServiceConfig(inProcessServiceConfig);
     EXPECT_STREQ(inProcessServiceConfig.dataOpType, "device_rdma");
+    EXPECT_STREQ(inProcessServiceConfig.deploymentMode, "in_process");
 }
 
 TEST_F(TestMmcConfiguration, ValidateTLSConfigTest)
@@ -411,34 +412,50 @@ TEST_F(TestMmcConfiguration, SmemBmProtocolAndRoleFlagsTest)
     EXPECT_FALSE(protocolValidator->Validate("::"));
 
     uint32_t flags = 0;
-    EXPECT_EQ(MmcSmemBmHelper::ResolveSmemBmFlags("host_shm:device_rdma", 2U * 1024U * 1024U, 0, flags), MMC_OK);
+    EXPECT_EQ(MmcSmemBmHelper::ResolveSmemBmFlags("host_shm:device_rdma", 2U * 1024U * 1024U, 0, flags, false), MMC_OK);
+    EXPECT_EQ(flags, 0U);
+
+    flags = 0;
+    EXPECT_EQ(MmcSmemBmHelper::ResolveSmemBmFlags("host_shm:device_rdma:device_urma", 0, 0, flags, false), MMC_OK);
+    EXPECT_EQ(flags, 0U);
+
+    flags = 0;
+    EXPECT_EQ(MmcSmemBmHelper::ResolveSmemBmFlags("device_rdma", 2U * 1024U * 1024U, 0, flags, true), MMC_OK);
     EXPECT_EQ(flags, SMEM_BM_FLAG_MULTI_NPU_PROVIDER);
 
     flags = 0;
-    EXPECT_EQ(MmcSmemBmHelper::ResolveSmemBmFlags("host_shm:device_rdma:device_urma", 0, 0, flags), MMC_OK);
+    EXPECT_EQ(MmcSmemBmHelper::ResolveSmemBmFlags("device_rdma", 0, 0, flags, true), MMC_OK);
     EXPECT_EQ(flags, SMEM_BM_FLAG_CREATE_FOR_PROXY);
 
-    constexpr uint64_t hostPoolSize = 2U * 1024U * 1024U;
     flags = 0;
-    EXPECT_EQ(MmcSmemBmHelper::ResolveSmemBmFlags("host_shm:host_rdma", hostPoolSize, 0, flags), MMC_OK);
-    EXPECT_EQ(flags, SMEM_BM_FLAG_MULTI_NPU_PROVIDER);
+    EXPECT_EQ(MmcSmemBmHelper::ResolveSmemBmFlags("device_rdma", 2U * 1024U * 1024U, 0, flags, false), MMC_OK);
+    EXPECT_EQ(flags, 0U);
+
     flags = 0;
-    EXPECT_EQ(MmcSmemBmHelper::ResolveSmemBmFlags("host_shm:host_rdma", 0, 0, flags), MMC_OK);
+    EXPECT_EQ(MmcSmemBmHelper::ResolveSmemBmFlags("host_rdma", 0, 0, flags, true), MMC_OK);
     EXPECT_EQ(flags, SMEM_BM_FLAG_CREATE_FOR_PROXY);
+
+    flags = 0;
+    EXPECT_EQ(MmcSmemBmHelper::ResolveSmemBmFlags("host_rdma", 2U * 1024U * 1024U, 0, flags, false), MMC_OK);
+    EXPECT_EQ(flags, 0U);
 
     flags = SMEM_BM_FLAG_MULTI_NPU_PROVIDER | SMEM_BM_FLAG_CREATE_FOR_PROXY;
-    EXPECT_EQ(MmcSmemBmHelper::ResolveSmemBmFlags("host_shm:device_rdma", 2U * 1024U * 1024U, 0, flags),
+    EXPECT_EQ(MmcSmemBmHelper::ResolveSmemBmFlags("device_rdma", 2U * 1024U * 1024U, 0, flags, true),
               MMC_INVALID_PARAM);
 
     flags = SMEM_BM_FLAG_MULTI_NPU_PROVIDER;
-    EXPECT_EQ(MmcSmemBmHelper::ResolveSmemBmFlags("host_shm:device_rdma", 0, 0, flags), MMC_INVALID_PARAM);
+    EXPECT_EQ(MmcSmemBmHelper::ResolveSmemBmFlags("device_rdma", 0, 0, flags, false), MMC_INVALID_PARAM);
+
+    flags = SMEM_BM_FLAG_MULTI_NPU_PROVIDER;
+    EXPECT_EQ(MmcSmemBmHelper::ResolveSmemBmFlags("device_rdma", 0, 0, flags, true), MMC_INVALID_PARAM);
 
     mmc_local_service_config_t config{};
     config.logLevel = INFO_LEVEL;
     config.accTlsConfig.tlsEnable = false;
     config.hcomTlsConfig.tlsEnable = false;
     config.configStoreTlsConfig.tlsEnable = false;
-    SafeCopy("host_shm:device_rdma", config.dataOpType, PROTOCOL_SIZE);
+    SafeCopy("device_rdma", config.dataOpType, PROTOCOL_SIZE);
+    SafeCopy("standalone", config.deploymentMode, PROTOCOL_SIZE);
     config.localDRAMSize = 2U * 1024U * 1024U;
     config.localMaxDRAMSize = 2U * 1024U * 1024U;
     config.localHBMSize = 2U * 1024U * 1024U;

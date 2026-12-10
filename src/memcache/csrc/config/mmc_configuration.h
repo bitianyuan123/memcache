@@ -410,14 +410,8 @@ public:
             }
         }
         config.createId = 0;
-        // 独立部署模式自动拼接 host_shm 前缀：用户只需配第二层协议（如 device_rdma），显式配了完整格式（host_shm:xxx）保持不变。
-        std::string deploymentMode = GetString(ConfConstant::OCK_MMC_LOCAL_SERVICE_DEPLOYMENT_MODE);
-        std::string protocol = GetString(ConfConstant::OKC_MMC_LOCAL_SERVICE_PROTOCOL);
-        if (deploymentMode == "standalone" && protocol.find("host_shm") != 0) {
-            protocol = "host_shm:" + protocol;
-            MMC_LOG_INFO("standalone deployment_mode detected, auto-prefix host_shm, resolved protocol: " << protocol);
-        }
-        SafeCopy(protocol, config.dataOpType, PROTOCOL_SIZE);
+        SafeCopy(GetString(ConfConstant::OKC_MMC_LOCAL_SERVICE_PROTOCOL), config.dataOpType, PROTOCOL_SIZE);
+        SafeCopy(GetString(ConfConstant::OCK_MMC_LOCAL_SERVICE_DEPLOYMENT_MODE), config.deploymentMode, PROTOCOL_SIZE);
         config.localDRAMSize = GetUInt64(ConfConstant::OKC_MMC_LOCAL_SERVICE_DRAM_SIZE.first, GB_MEM_BYTES);
         // 分离部署时一份配置文件同时服务“贡献内存的独立 LocalService”和“不贡献内存的推理进程内置
         // LocalService”，只有 dram.size 需要按进程区分：文件里写本节点真实容量，推理进程用该环境变量覆盖为 0。
@@ -491,12 +485,7 @@ public:
         StringToUpper(logLevelStr);
         config.logLevel = MmcOutLogger::Instance().GetLogLevel(logLevelStr);
         GetAccTlsConfig(config.tlsConfig);
-        std::string deploymentMode = GetString(ConfConstant::OCK_MMC_LOCAL_SERVICE_DEPLOYMENT_MODE);
-        std::string protocol = GetString(ConfConstant::OKC_MMC_LOCAL_SERVICE_PROTOCOL);
-        if (deploymentMode == "standalone" && protocol.find("host_shm") != 0) {
-            protocol = "host_shm:" + protocol;
-        }
-        SafeCopy(protocol, config.dataOpType, PROTOCOL_SIZE);
+        SafeCopy(GetString(ConfConstant::OKC_MMC_LOCAL_SERVICE_PROTOCOL), config.dataOpType, PROTOCOL_SIZE);
         SafeCopy(GetString(ConfConstant::OKC_MMC_LOCAL_SERVICE_BM_IP_PORT), config.configStoreURL, DISCOVERY_URL_SIZE);
         GetConfigStoreTlsConfig(config.configStoreTlsConfig);
         config.worldSize = static_cast<uint32_t>(GetInt(ConfConstant::OKC_MMC_LOCAL_SERVICE_WORLD_SIZE));
@@ -560,28 +549,21 @@ public:
         return MMC_OK;
     }
 
-    static Result ValidateLocalServiceConfig(mmc_local_service_config_t &config)
+    static uint64_t ResolveMemoryAlignment(bool standalone, const std::string &protocol)
     {
-        MMC_RETURN_ERROR(ValidateHcomDerivedPort(config), "invalid hcom_url port configuration");
-
-        MMC_VALIDATE_RETURN(!config.storageEnabled || config.localDRAMSize > 0,
-                            "Conflicting configuration: ock.mmc.local_service.dram.size = 0 and "
-                            "ock.mmc.local_service.storage.enabled = true",
-                            MMC_INVALID_PARAM);
-        constexpr uint64_t GB_SIZE_ALIGNMENT = 1073741824; // 1GB
-        uint64_t alignment = DRAM_SIZE_ALIGNMENT;          // 默认 2MB 对齐
-        std::string protocol(config.dataOpType);
-
-        if (protocol == "device_rdma" || protocol == "device_urma" || protocol == "device_sdma") {
-            alignment = GB_SIZE_ALIGNMENT;
+        if (standalone) {
+            return DRAM_SIZE_ALIGNMENT;
         }
+        constexpr uint64_t GB_SIZE_ALIGNMENT = 1073741824; // 1GB
+        if (protocol == "device_rdma" || protocol == "device_urma" || protocol == "device_sdma") {
+            return GB_SIZE_ALIGNMENT;
+        }
+        return DRAM_SIZE_ALIGNMENT;
+    }
 
-        MMC_LOG_DEBUG("Before alignment " << (alignment == GB_SIZE_ALIGNMENT ? "1GB" : "2MB")
-                                          << ", ock.mmc.local_service.dram.size is " << config.localDRAMSize
-                                          << ", ock.mmc.local_service.max.dram.size is " << config.localMaxDRAMSize
-                                          << ", ock.mmc.local_service.hbm.size is " << config.localHBMSize
-                                          << ", ock.mmc.local_service.max.hbm.size is " << config.localMaxHBMSize);
-
+    static Result AlignAndValidateMemorySizes(mmc_local_service_config_t &config, uint64_t alignment)
+    {
+        constexpr uint64_t GB_SIZE_ALIGNMENT = 1073741824; // 1GB
         auto align_up = [](uint64_t size, uint64_t align) {
             if (size == 0)
                 return size;
@@ -592,30 +574,27 @@ public:
         config.localMaxDRAMSize = align_up(config.localMaxDRAMSize, alignment);
         config.localHBMSize = align_up(config.localHBMSize, alignment);
         config.localMaxHBMSize = align_up(config.localMaxHBMSize, alignment);
+
+        const char *alignLabel = (alignment == GB_SIZE_ALIGNMENT) ? "1GB" : "2MB";
         if (config.localMaxDRAMSize > MAX_DRAM_SIZE) {
-            MMC_LOG_ERROR("After alignment " << (alignment == GB_SIZE_ALIGNMENT ? "1GB" : "2MB")
-                                             << ", ock.mmc.local_service.max.dram.size(" << config.localMaxDRAMSize
-                                             << ") exceeds (" << MAX_DRAM_SIZE << ")");
+            MMC_LOG_ERROR("After alignment " << alignLabel << ", ock.mmc.local_service.max.dram.size("
+                                             << config.localMaxDRAMSize << ") exceeds (" << MAX_DRAM_SIZE << ")");
             return MMC_INVALID_PARAM;
         }
-
         if (config.localMaxDRAMSize < config.localDRAMSize) {
             MMC_LOG_ERROR("ock.mmc.local_service.max.dram.size(" << config.localMaxDRAMSize
                                                                  << ") is smaller than ock.mmc.local_service.dram.size("
                                                                  << config.localDRAMSize << ")");
             return MMC_INVALID_PARAM;
         }
-
         if (config.localHBMSize > MAX_HBM_SIZE) {
-            MMC_LOG_ERROR("After alignment " << (alignment == GB_SIZE_ALIGNMENT ? "1GB" : "2MB")
-                                             << ", ock.mmc.local_service.hbm.size(" << config.localHBMSize
+            MMC_LOG_ERROR("After alignment " << alignLabel << ", ock.mmc.local_service.hbm.size(" << config.localHBMSize
                                              << ") exceeds (" << MAX_HBM_SIZE << ")");
             return MMC_INVALID_PARAM;
         }
         if (config.localMaxHBMSize > MAX_HBM_SIZE) {
-            MMC_LOG_ERROR("After alignment " << (alignment == GB_SIZE_ALIGNMENT ? "1GB" : "2MB")
-                                             << ", ock.mmc.local_service.max.hbm.size(" << config.localMaxHBMSize
-                                             << ") exceeds (" << MAX_HBM_SIZE << ")");
+            MMC_LOG_ERROR("After alignment " << alignLabel << ", ock.mmc.local_service.max.hbm.size("
+                                             << config.localMaxHBMSize << ") exceeds (" << MAX_HBM_SIZE << ")");
             return MMC_INVALID_PARAM;
         }
         if (config.localMaxHBMSize < config.localHBMSize) {
@@ -625,15 +604,38 @@ public:
             return MMC_INVALID_PARAM;
         }
 
-        MMC_LOG_INFO("After alignment " << (alignment == GB_SIZE_ALIGNMENT ? "1GB" : "2MB")
-                                        << ", ock.mmc.local_service.dram.size is " << config.localDRAMSize
+        MMC_LOG_INFO("After alignment " << alignLabel << ", ock.mmc.local_service.dram.size is " << config.localDRAMSize
                                         << ", ock.mmc.local_service.max.dram.size is " << config.localMaxDRAMSize);
-        MMC_LOG_INFO("After alignment " << (alignment == GB_SIZE_ALIGNMENT ? "1GB" : "2MB")
-                                        << ", ock.mmc.local_service.hbm.size is " << config.localHBMSize
+        MMC_LOG_INFO("After alignment " << alignLabel << ", ock.mmc.local_service.hbm.size is " << config.localHBMSize
                                         << ", ock.mmc.local_service.max.hbm.size is " << config.localMaxHBMSize);
+        return MMC_OK;
+    }
 
-        if (MmcSmemBmHelper::ResolveSmemBmFlags(protocol, config.localDRAMSize, config.localHBMSize, config.flags) !=
-            MMC_OK) {
+    static Result ValidateLocalServiceConfig(mmc_local_service_config_t &config)
+    {
+        MMC_RETURN_ERROR(ValidateHcomDerivedPort(config), "invalid hcom_url port configuration");
+
+        MMC_VALIDATE_RETURN(!config.storageEnabled || config.localDRAMSize > 0,
+                            "Conflicting configuration: ock.mmc.local_service.dram.size = 0 and "
+                            "ock.mmc.local_service.storage.enabled = true",
+                            MMC_INVALID_PARAM);
+
+        const bool standalone = std::string(config.deploymentMode) == "standalone";
+        const std::string protocol(config.dataOpType);
+        const uint64_t alignment = ResolveMemoryAlignment(standalone, protocol);
+
+        constexpr uint64_t GB_SIZE_ALIGNMENT = 1073741824; // 1GB
+        MMC_LOG_DEBUG("Before alignment " << (alignment == GB_SIZE_ALIGNMENT ? "1GB" : "2MB")
+                                          << ", ock.mmc.local_service.dram.size is " << config.localDRAMSize
+                                          << ", ock.mmc.local_service.max.dram.size is " << config.localMaxDRAMSize
+                                          << ", ock.mmc.local_service.hbm.size is " << config.localHBMSize
+                                          << ", ock.mmc.local_service.max.hbm.size is " << config.localMaxHBMSize);
+
+        MMC_RETURN_ERROR(AlignAndValidateMemorySizes(config, alignment),
+                         "Invalid local service memory size configuration");
+
+        if (MmcSmemBmHelper::ResolveSmemBmFlags(protocol, config.localDRAMSize, config.localHBMSize, config.flags,
+                                                standalone) != MMC_OK) {
             MMC_LOG_ERROR("Invalid protocol and memory config, protocol is " << protocol << ", dramSize is "
                                                                              << config.localDRAMSize << ", hbmSize is "
                                                                              << config.localHBMSize);

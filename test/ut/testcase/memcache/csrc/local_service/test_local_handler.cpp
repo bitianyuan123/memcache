@@ -217,6 +217,29 @@ TEST_F(TestMmcBmProxy, InitBm_AlwaysEnable56BitsGva)
     EXPECT_TRUE(captured->enable56BitsGva);
 }
 
+TEST_F(TestMmcBmProxy, InitBm_PassesInProcessDeploymentMode)
+{
+    MockSmemBmResetLastCreate2Option();
+    Result ret = InitBmWithConfig();
+    EXPECT_EQ(ret, MMC_OK);
+
+    const smem_bm_create_option_t *captured = MockSmemBmGetLastCreate2Option();
+    ASSERT_NE(captured, nullptr);
+    EXPECT_EQ(captured->deploymentMode, SMEM_BM_DEPLOYMENT_MODE_IN_PROCESS);
+}
+
+TEST_F(TestMmcBmProxy, InitBm_PassesStandaloneDeploymentMode)
+{
+    MockSmemBmResetLastCreate2Option();
+    createConfig.deploymentMode = "standalone";
+    Result ret = InitBmWithConfig();
+    EXPECT_EQ(ret, MMC_OK);
+
+    const smem_bm_create_option_t *captured = MockSmemBmGetLastCreate2Option();
+    ASSERT_NE(captured, nullptr);
+    EXPECT_EQ(captured->deploymentMode, SMEM_BM_DEPLOYMENT_MODE_STANDALONE);
+}
+
 TEST_F(TestMmcBmProxy, DestroyBm_Success)
 {
     InitBmWithConfig();

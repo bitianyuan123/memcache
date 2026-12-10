@@ -127,6 +127,7 @@ Result MmcBmProxy::InternalCreateBm(const mmc_bm_create_config_t &createConfig)
     option.dataOpType = opType;
     option.enable56BitsGva = true;
     option.flags = createConfig.flags;
+    option.deploymentMode = MmcSmemBmHelper::TransSmemDeploymentMode(createConfig.deploymentMode);
     SafeCopy(createConfig.tag, option.tag, MMC_TAG_SIZE);
     SafeCopy(tagOpInfo, option.tagOpInfo, MMC_TAG_OP_INFO_SIZE);
     handle_ = MFSmemApi::SmemBmCreate2(createConfig.id, &option);

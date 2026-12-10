@@ -89,31 +89,33 @@ public:
         return MMC_OK;
     }
 
-    static inline bool IsHostShmCombo(smem_bm_data_op_type opType)
+    // 独立部署由 deployment_mode=standalone 声明，有 DRAM 贡献的进程推导为 provider，零内存进程推导为 proxy，两种角色均要求 HBM 为 0
+    static inline Result DeriveStandaloneRoleFlags(uint64_t localDRAMSize, uint64_t localHBMSize,
+                                                   uint32_t &derivedFlags)
     {
-        constexpr uint32_t standaloneTransportMask =
-            SMEMB_DATA_OP_DEVICE_RDMA | SMEMB_DATA_OP_DEVICE_URMA | SMEMB_DATA_OP_HOST_RDMA;
-        return (opType & SMEMB_DATA_OP_HOST_SHM) != 0U && (opType & standaloneTransportMask) != 0U;
-    }
-
-    static inline bool IsProviderConfig(smem_bm_data_op_type opType, uint64_t localDRAMSize, uint64_t localHBMSize)
-    {
-        return IsHostShmCombo(opType) && localDRAMSize > 0U && localHBMSize == 0U;
-    }
-
-    static inline bool IsProxyConfig(smem_bm_data_op_type opType, uint64_t localDRAMSize, uint64_t localHBMSize)
-    {
-        return IsHostShmCombo(opType) && localDRAMSize == 0U && localHBMSize == 0U;
+        derivedFlags = 0;
+        if (localDRAMSize > 0U && localHBMSize == 0U) {
+            derivedFlags = SMEM_BM_FLAG_MULTI_NPU_PROVIDER;
+            return MMC_OK;
+        }
+        if (localDRAMSize == 0U && localHBMSize == 0U) {
+            derivedFlags = SMEM_BM_FLAG_CREATE_FOR_PROXY;
+            return MMC_OK;
+        }
+        MMC_LOG_ERROR("Invalid standalone memory config for provider/proxy role, dramSize: "
+                      << localDRAMSize << ", hbmSize: " << localHBMSize);
+        return MMC_INVALID_PARAM;
     }
 
     static inline Result ResolveSmemBmFlags(const std::string &dataOpType, uint64_t localDRAMSize,
-                                            uint64_t localHBMSize, uint32_t &flags)
+                                            uint64_t localHBMSize, uint32_t &flags, bool standalone)
     {
         smem_bm_data_op_type opType = SMEMB_DATA_OP_BUTT;
         std::string tagOpInfo;
         if (ParseSmemBmProtocol(dataOpType, opType, tagOpInfo) != MMC_OK) {
             return MMC_INVALID_PARAM;
         }
+        (void)opType;
         (void)tagOpInfo;
 
         constexpr uint32_t providerProxyFlagMask = SMEM_BM_FLAG_CREATE_FOR_PROXY | SMEM_BM_FLAG_MULTI_NPU_PROVIDER;
@@ -122,24 +124,18 @@ public:
             return MMC_INVALID_PARAM;
         }
 
-        uint32_t derivedFlags = 0;
-        if (!IsHostShmCombo(opType)) {
+        if (!standalone) {
             if ((flags & providerProxyFlagMask) != 0U) {
-                MMC_LOG_ERROR("Role flags set for non host_shm combo protocol, flags: 0x" << std::hex << flags);
+                MMC_LOG_ERROR("Role flags set for non standalone deployment, flags: 0x" << std::hex << flags);
                 return MMC_INVALID_PARAM;
             }
             return MMC_OK;
         }
 
-        if (IsProviderConfig(opType, localDRAMSize, localHBMSize)) {
-            derivedFlags = SMEM_BM_FLAG_MULTI_NPU_PROVIDER;
-        } else if (IsProxyConfig(opType, localDRAMSize, localHBMSize)) {
-            derivedFlags = SMEM_BM_FLAG_CREATE_FOR_PROXY;
-        } else {
-            MMC_LOG_ERROR("Invalid host_shm combo memory config for provider/proxy role, dramSize: "
-                          << localDRAMSize << ", hbmSize: " << localHBMSize);
-            return MMC_INVALID_PARAM;
-        }
+        uint32_t derivedFlags = 0;
+        MMC_RETURN_ERROR(DeriveStandaloneRoleFlags(localDRAMSize, localHBMSize, derivedFlags),
+                         "Invalid standalone memory config for provider/proxy role, dramSize: "
+                             << localDRAMSize << ", hbmSize: " << localHBMSize);
 
         if ((flags & providerProxyFlagMask) != 0U && (flags & providerProxyFlagMask) != derivedFlags) {
             MMC_LOG_ERROR("Role flags conflict with derived role, flags: 0x" << std::hex << flags << ", derived: 0x"
@@ -163,6 +159,14 @@ public:
         std::copy_n(config.decrypterLibPath, SMEM_TLS_PATH_SIZE, smemConfig.decrypterLibPath);
 
         return smemConfig;
+    }
+
+    static inline smem_bm_deployment_mode TransSmemDeploymentMode(const std::string &deploymentMode)
+    {
+        if (deploymentMode == "standalone") {
+            return SMEM_BM_DEPLOYMENT_MODE_STANDALONE;
+        }
+        return SMEM_BM_DEPLOYMENT_MODE_IN_PROCESS;
     }
 };
 

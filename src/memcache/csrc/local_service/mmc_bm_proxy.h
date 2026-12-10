@@ -43,6 +43,7 @@ typedef struct {
     uint64_t localHBMSize;
     uint64_t localMaxHBMSize;
     uint32_t flags;
+    std::string deploymentMode;
 } mmc_bm_create_config_t;
 
 namespace ock {
