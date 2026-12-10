@@ -768,6 +768,7 @@ int32_t mmc_set_log_level(int level);
 - `bmHcomUrl`：BM HCOM URL。
 - `backendId`：kv_event的后端标识（如Pod IP）；为空时回退到环境变量`MMC_LOCAL_SERVICE_BACKEND_ID`。
 - `nodeLabel`：Drain 节点标签，最多 63 字节，以 NUL 结尾。有效配置和环境变量均为空时，该 rank 不参与按标签匹配。
+- `ptraceDumpPath`：性能打点（ptracer）落盘目录，只读，由配置项 `ock.mmc.ptracer_path` 在 `mmc_init` / `mmc_setup` 阶段填充，未配置时为 `/var/log/memcache_hybrid/ptrace`；该配置项仅接受绝对路径，配置为相对路径时配置校验失败，进程启动中止。
 - `createId`：创建ID。
 - `dataOpType`：数据操作类型。
 - `localDRAMSize`：本地DRAM大小。

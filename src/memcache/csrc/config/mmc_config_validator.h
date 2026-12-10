@@ -289,6 +289,44 @@ private:
     unsigned long mLengthLimit;
 };
 
+class VAbsPath : public Validator {
+public:
+    static ValidatorPtr Create(const std::string &name, const unsigned long lenLimit)
+    {
+        return {new (std::nothrow) VAbsPath(name, lenLimit)};
+    }
+
+    VAbsPath(const std::string &name, const unsigned long lenLimit) : Validator(name), mLengthLimit(lenLimit) {};
+
+    ~VAbsPath() override = default;
+
+    bool Initialize() override
+    {
+        return true;
+    }
+
+    bool Validate(const std::string &value) override
+    {
+        // 空串表示未配置，由使用方回退默认目录
+        if (value.empty()) {
+            return true;
+        }
+        if (value.length() > mLengthLimit) {
+            mErrMsg = "String length exceeds limit for <" + mName + ">, it should be no longer than " +
+                      std::to_string(mLengthLimit);
+            return false;
+        }
+        if (value.front() != '/') {
+            mErrMsg = "Invalid value for <" + mName + ">, it should be an absolute path";
+            return false;
+        }
+        return true;
+    }
+
+private:
+    unsigned long mLengthLimit;
+};
+
 class VIntRange : public Validator {
 public:
     static ValidatorPtr Create(const std::string &name, const int &start, const int &end)

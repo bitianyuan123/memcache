@@ -62,6 +62,25 @@ int MmcMetaServiceProcess::MainForExecutable()
     return MainForPython();
 }
 
+void MmcMetaServiceProcess::InitPtracer()
+{
+    // 仅接受绝对路径：MemFabric 创建目录按绝对路径从根逐级创建，打开落盘文件却按当前工作目录解析，
+    // 相对路径会因目录与文件位置不一致返回 ENOENT。
+    if (!ptraceDumpPath_.empty() && ptraceDumpPath_.front() != '/') {
+        std::cout << "Warning, invalid ptracer dump path [" << ptraceDumpPath_
+                  << "], only absolute path is supported, fallback to default path." << std::endl;
+        ptraceDumpPath_ = DEFAULT_PTRACE_DUMP_PATH;
+    } else if (ptraceDumpPath_.empty()) {
+        ptraceDumpPath_ = DEFAULT_PTRACE_DUMP_PATH;
+    }
+    ptracer_config_t ptraceConfig{.tracerType = 1, .dumpFilePath = ptraceDumpPath_.c_str()};
+    const auto result = ptracer_init(&ptraceConfig);
+    if (result != MMC_OK) {
+        std::cout << "Warning, init ptracer module failed, result: " << result
+                  << ", error msg: " << ptracer_get_last_err_msg() << std::endl;
+    }
+}
+
 void MmcMetaServiceProcess::WaitForExitSignal()
 {
     while (g_processExitRequested == 0) {
@@ -81,12 +100,7 @@ int MmcMetaServiceProcess::InitDiagnostics()
     RegisterSignal();
     RegisterFatalSignal();
 
-    ptracer_config_t ptraceConfig{.tracerType = 1, .dumpFilePath = "/var/log/memfabric_hybrid"};
-    const auto result = ptracer_init(&ptraceConfig);
-    if (result != MMC_OK) {
-        std::cout << "Warning, init ptracer module failed, result: " << result
-                  << ", error msg: " << ptracer_get_last_err_msg() << std::endl;
-    }
+    InitPtracer();
 
     if (InitLogger(config_)) {
         std::cerr << "Error, failed to init logger." << std::endl;
@@ -235,6 +249,7 @@ int MmcMetaServiceProcess::LoadConfig()
         }
     }
     configManager.GetMetaServiceConfig(config_);
+    ptraceDumpPath_ = configManager.GetString(ConfConstant::OCK_MMC_PTRACER_DUMP_PATH);
 
     ResolveAllUrlDomains();
 

@@ -64,6 +64,9 @@ public:
 
     Result InitBm();
 
+    // 初始化进程级 ptracer；必须在 bmProxy->InitBm()（内部 SmemBmInit/hybm_init）之前调用。
+    void InitPtracer();
+
     Result InitUbsIo(int32_t deviceId, const std::string &confPath = "");
 
     Result DestroyBm();

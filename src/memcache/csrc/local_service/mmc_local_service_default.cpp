@@ -304,6 +304,29 @@ void MmcLocalServiceDefault::Stop()
                                                   << ", rank: " << options_.rankId);
 }
 
+// 初始化进程级 ptracer。必须在 bmProxy->InitBm() 之前调用：其内部 SmemBmInit 会触发 hybm_init，
+// 而 ptracer_init 为首次调用生效，晚于 hybm_init 时自定义目录会静默失效。
+void MmcLocalServiceDefault::InitPtracer()
+{
+    // 落盘目录直接取自 options_（成员，生命周期覆盖 ptracer 使用期）；为空时回退默认目录。
+    // 仅接受绝对路径：MemFabric 创建目录按绝对路径从根逐级创建，打开落盘文件却按当前工作目录
+    // 解析，相对路径会因目录与文件位置不一致返回 ENOENT。
+    const std::string configuredPath = options_.ptraceDumpPath;
+    std::string dumpPath = DEFAULT_PTRACE_DUMP_PATH;
+    if (!configuredPath.empty() && configuredPath.front() != '/') {
+        MMC_LOG_WARN("Invalid ptracer dump path [" << configuredPath << "], only absolute path is supported, "
+                                                   << "fallback to default path: " << DEFAULT_PTRACE_DUMP_PATH);
+    } else if (!configuredPath.empty()) {
+        dumpPath = configuredPath;
+    }
+    ptracer_config_t ptraceConfig{.tracerType = 1, .dumpFilePath = dumpPath.c_str()};
+    const auto ptracerRet = ptracer_init(&ptraceConfig);
+    if (ptracerRet != MMC_OK) {
+        MMC_LOG_WARN("Failed to bind MMC ptracer to MF, result: " << ptracerRet
+                                                                  << ", error: " << ptracer_get_last_err_msg());
+    }
+}
+
 Result MmcLocalServiceDefault::InitBm()
 {
     uint32_t initFlags = options_.flags;
@@ -341,8 +364,11 @@ Result MmcLocalServiceDefault::InitBm()
 
     MmcBmProxyPtr bmProxy = MmcBmProxyFactory::GetInstance("bmProxyDefault");
     MMC_ASSERT_LOG_AND_RETURN(bmProxy != nullptr, "bmProxy is nullptr", MMC_ERROR);
+    InitPtracer();
+
     Result ret = bmProxy->InitBm(initConfig, createConfig);
     if (ret != MMC_OK) {
+        ptracer_uninit();
         return ret;
     }
     options_.rankId = bmProxy->RankId();
@@ -376,6 +402,7 @@ Result MmcLocalServiceDefault::DestroyBm()
 {
     MMC_RETURN_ERROR(bmProxyPtr_ == nullptr, "bm proxy has not been initialized.");
     bmProxyPtr_->DestroyBm();
+    ptracer_uninit();
     bmProxyPtr_ = nullptr;
     return MMC_OK;
 }

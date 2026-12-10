@@ -18,6 +18,8 @@
 #include "mmc_def.h"
 
 constexpr uint32_t DEFAULT_DYNAMIC_CONFIG_INTERVAL = 5;
+// 性能打点（ptracer）落盘目录默认值；容器部署时应配置到持久化挂载目录，避免容器回收后数据丢失。
+constexpr const char *DEFAULT_PTRACE_DUMP_PATH = "/var/log/memcache_hybrid/ptrace";
 
 namespace ock {
 namespace mmc {
@@ -51,6 +53,7 @@ constexpr auto OKC_MMC_EVICT_YIELD_INTERVAL = std::make_pair("ock.mmc.evict_yiel
 constexpr auto OKC_MMC_EVICT_YIELD_DURATION_US = std::make_pair("ock.mmc.evict_yield_duration_us", 100);
 constexpr auto OCK_MMC_LOG_LEVEL = std::make_pair("ock.mmc.log_level", "info");
 constexpr auto OCK_MMC_LOG_PATH = std::make_pair("ock.mmc.log_path", "/var/log/memcache_hybrid");
+constexpr auto OCK_MMC_PTRACER_DUMP_PATH = std::make_pair("ock.mmc.ptracer_path", DEFAULT_PTRACE_DUMP_PATH);
 constexpr auto OCK_MMC_LOG_ROTATION_FILE_SIZE = std::make_pair("ock.mmc.log_rotation_file_size", 20);
 constexpr auto OCK_MMC_LOG_ROTATION_FILE_COUNT = std::make_pair("ock.mmc.log_rotation_file_count", 50);
 constexpr auto OCK_MMC_LOG_OUTPUT_TARGET = std::make_pair("ock.mmc.log_output_target", "file");

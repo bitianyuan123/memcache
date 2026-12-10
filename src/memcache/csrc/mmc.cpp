@@ -267,6 +267,8 @@ static int32_t LoadAndValidateConfig(const local_config *config)
 
     g_localServiceConfig.flags = 0;
     g_clientConfig.GetLocalServiceConfig(g_localServiceConfig);
+    SafeCopy(g_clientConfig.GetString(ConfConstant::OCK_MMC_PTRACER_DUMP_PATH), g_localServiceConfig.ptraceDumpPath,
+             PATH_MAX_SIZE);
     // Python API override: if role is explicitly set in local_config, use it
     if (config->role[0] != '\0' && std::string(config->role) != std::string(g_localServiceConfig.role)) {
         SafeCopy(config->role, g_localServiceConfig.role, PROTOCOL_SIZE);

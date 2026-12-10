@@ -1081,6 +1081,59 @@ TEST_F(TestMmcConfiguration, ClientConfigValidatesMetaServiceItems)
     std::remove(filePath.c_str());
 }
 
+// 场景：配置文件方式下未配置 ock.mmc.ptracer_path 时读取默认落盘目录。
+// 预期：MetaServiceConfig 与 ClientConfig 均返回默认值 /var/log/memcache_hybrid/ptrace。
+TEST_F(TestMmcConfiguration, PtracerDumpPathUsesDefaultWhenNotConfigured)
+{
+    MetaServiceConfig metaConfig;
+    metaConfig.LoadDefault();
+    EXPECT_EQ(metaConfig.GetString(ConfConstant::OCK_MMC_PTRACER_DUMP_PATH), DEFAULT_PTRACE_DUMP_PATH);
+
+    ClientConfig clientConfig;
+    clientConfig.LoadDefault();
+    EXPECT_EQ(clientConfig.GetString(ConfConstant::OCK_MMC_PTRACER_DUMP_PATH), DEFAULT_PTRACE_DUMP_PATH);
+}
+
+// 场景：共用配置文件（融合部署最小必填项）中显式配置 ock.mmc.ptracer_path，模拟容器部署指向持久化目录。
+// 预期：MetaServiceConfig 与 ClientConfig 均加载成功并读取到自定义目录，且配置校验通过。
+TEST_F(TestMmcConfiguration, PtracerDumpPathLoadedFromConfigFile)
+{
+    const std::string content = std::string(SHARED_CONFIG_CONTENT) + "ock.mmc.ptracer_path=/data/ptrace\n";
+    const std::string filePath = WriteSharedConfigFile(content);
+    ASSERT_FALSE(filePath.empty());
+
+    MetaServiceConfig metaConfig;
+    ASSERT_TRUE(metaConfig.LoadFromFile(filePath));
+    EXPECT_EQ(metaConfig.GetString(ConfConstant::OCK_MMC_PTRACER_DUMP_PATH), "/data/ptrace");
+    EXPECT_TRUE(metaConfig.ValidateConf().empty());
+
+    ClientConfig clientConfig;
+    ASSERT_TRUE(clientConfig.LoadFromFile(filePath));
+    EXPECT_EQ(clientConfig.GetString(ConfConstant::OCK_MMC_PTRACER_DUMP_PATH), "/data/ptrace");
+    EXPECT_TRUE(clientConfig.ValidateConf().empty());
+    std::remove(filePath.c_str());
+}
+
+// 场景：共用配置文件将 ock.mmc.ptracer_path 配置为相对路径。
+// 预期：MetaServiceConfig 与 ClientConfig 均能解析该配置项，但 ValidateConf 返回错误，避免相对路径被
+//      MemFabric 按根目录创建目录、按当前工作目录打开落盘文件，最终因目录与文件位置不一致导致
+//      ptracer_init 返回 ENOENT。
+TEST_F(TestMmcConfiguration, PtracerDumpPathRejectsRelativePath)
+{
+    const std::string content = std::string(SHARED_CONFIG_CONTENT) + "ock.mmc.ptracer_path=ptrace\n";
+    const std::string filePath = WriteSharedConfigFile(content);
+    ASSERT_FALSE(filePath.empty());
+
+    MetaServiceConfig metaConfig;
+    ASSERT_TRUE(metaConfig.LoadFromFile(filePath));
+    EXPECT_FALSE(metaConfig.ValidateConf().empty());
+
+    ClientConfig clientConfig;
+    ASSERT_TRUE(clientConfig.LoadFromFile(filePath));
+    EXPECT_FALSE(clientConfig.ValidateConf().empty());
+    std::remove(filePath.c_str());
+}
+
 // 场景：共用配置文件中出现不属于任何组件的未知配置项（例如拼写错误）。
 // 预期：两个进程均加载失败，未知配置项不会被静默忽略。
 TEST_F(TestMmcConfiguration, SharedConfigRejectsUnknownKey)
