@@ -418,6 +418,14 @@ TEST_F(TestMmcConfiguration, SmemBmProtocolAndRoleFlagsTest)
     EXPECT_EQ(MmcSmemBmHelper::ResolveSmemBmFlags("host_shm:device_rdma:device_urma", 0, 0, flags), MMC_OK);
     EXPECT_EQ(flags, SMEM_BM_FLAG_CREATE_FOR_PROXY);
 
+    constexpr uint64_t hostPoolSize = 2U * 1024U * 1024U;
+    flags = 0;
+    EXPECT_EQ(MmcSmemBmHelper::ResolveSmemBmFlags("host_shm:host_rdma", hostPoolSize, 0, flags), MMC_OK);
+    EXPECT_EQ(flags, SMEM_BM_FLAG_MULTI_NPU_PROVIDER);
+    flags = 0;
+    EXPECT_EQ(MmcSmemBmHelper::ResolveSmemBmFlags("host_shm:host_rdma", 0, 0, flags), MMC_OK);
+    EXPECT_EQ(flags, SMEM_BM_FLAG_CREATE_FOR_PROXY);
+
     flags = SMEM_BM_FLAG_MULTI_NPU_PROVIDER | SMEM_BM_FLAG_CREATE_FOR_PROXY;
     EXPECT_EQ(MmcSmemBmHelper::ResolveSmemBmFlags("host_shm:device_rdma", 2U * 1024U * 1024U, 0, flags),
               MMC_INVALID_PARAM);

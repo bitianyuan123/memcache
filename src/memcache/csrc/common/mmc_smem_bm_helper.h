@@ -91,8 +91,9 @@ public:
 
     static inline bool IsHostShmCombo(smem_bm_data_op_type opType)
     {
-        constexpr uint32_t deviceInterMask = SMEMB_DATA_OP_DEVICE_RDMA | SMEMB_DATA_OP_DEVICE_URMA;
-        return (opType & SMEMB_DATA_OP_HOST_SHM) != 0U && (opType & deviceInterMask) != 0U;
+        constexpr uint32_t standaloneTransportMask =
+            SMEMB_DATA_OP_DEVICE_RDMA | SMEMB_DATA_OP_DEVICE_URMA | SMEMB_DATA_OP_HOST_RDMA;
+        return (opType & SMEMB_DATA_OP_HOST_SHM) != 0U && (opType & standaloneTransportMask) != 0U;
     }
 
     static inline bool IsProviderConfig(smem_bm_data_op_type opType, uint64_t localDRAMSize, uint64_t localHBMSize)
