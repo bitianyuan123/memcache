@@ -3222,12 +3222,12 @@ std::vector<uint32_t> MmcMetaManager::GetDrainingRanks() const
     return ranks;
 }
 
-uint64_t MmcMetaManager::ReleaseKeyForDrain(const std::string &key, MediaType media,
-                                            const std::unordered_set<uint32_t> &ranks)
+std::pair<uint64_t, bool> MmcMetaManager::ReleaseKeyForDrain(const std::string &key, MediaType media,
+                                                             const std::unordered_set<uint32_t> &ranks)
 {
     MmcMemObjMetaPtr obj;
     if (metaContainer_->Get(key, obj) != MMC_OK || obj == nullptr) {
-        return 0;
+        return {};
     }
 
     std::unique_lock<std::mutex> guard(obj->Mutex());
@@ -3236,14 +3236,14 @@ uint64_t MmcMetaManager::ReleaseKeyForDrain(const std::string &key, MediaType me
         return blob->Type() == media && blob->State() == READABLE && ranks.count(blob->Rank()) != 0;
     });
     if (first == blobs.end()) {
-        return 0;
+        return {};
     }
     // 每个冷 key 只释放一个 rank 上的可读副本，其他 rank 上的副本保留。
     const auto rank = (*first)->Rank();
     auto filter = MmcMakeRef<MmcBlobFilter>(rank, media, READABLE);
     if (filter == nullptr) {
         MMC_LOG_ERROR("Drain failed to create eviction filter, key=" << key);
-        return 0;
+        return {};
     }
     uint64_t releasedBytes = 0;
     for (const auto &blob : blobs) {
@@ -3251,7 +3251,7 @@ uint64_t MmcMetaManager::ReleaseKeyForDrain(const std::string &key, MediaType me
             continue;
         }
         if (blob->UseCount() > 0 && blob->LeaseTimeoutTtlMs() > 0) {
-            return 0;
+            return {};
         }
         releasedBytes += MmcBlobAllocator::AllocSizeAlignUp(std::max(blob->Size(), blob->AllocSize()));
     }
@@ -3262,15 +3262,17 @@ uint64_t MmcMetaManager::ReleaseKeyForDrain(const std::string &key, MediaType me
     guard.unlock();
     // 回到容器前先释放 key 锁，遵循容器锁在前的锁序。
     if (remaining.empty()) {
-        metaContainer_->EraseIfEmpty(key, [&](const MmcMemObjMetaPtr &current) {
+        const auto ret = metaContainer_->EraseIfEmpty(key, [&](const MmcMemObjMetaPtr &current) {
             std::lock_guard<std::mutex> lock(current->Mutex());
             return current == obj && current->NumBlobs() == 0;
         });
-    } else if (std::none_of(remaining.begin(), remaining.end(),
-                            [media](const MmcMemBlobPtr &blob) { return blob->Type() == media; })) {
+        return {releasedBytes, ret == MMC_OK};
+    }
+    if (std::none_of(remaining.begin(), remaining.end(),
+                     [media](const MmcMemBlobPtr &blob) { return blob->Type() == media; })) {
         metaContainer_->RemoveFromLru(key, media);
     }
-    return releasedBytes;
+    return {releasedBytes, false};
 }
 
 DrainEvictionResult MmcMetaManager::ForceEvictForDrain(MediaType media, const std::vector<uint32_t> &dstRanks,
@@ -3298,11 +3300,10 @@ DrainEvictionResult MmcMetaManager::ForceEvictForDrain(MediaType media, const st
             if (releasedKeys.count(key) != 0) {
                 continue;
             }
-            const auto bytes = ReleaseKeyForDrain(key, media, ranks);
+            const auto [bytes, removed] = ReleaseKeyForDrain(key, media, ranks);
             if (bytes > 0) {
                 releasedKeys.insert(key);
-                ++released.keys;
-                released.bytes += bytes;
+                released.RecordRelease(key, bytes, removed);
                 if (released.bytes >= targetBytes) {
                     return released;
                 }
@@ -3564,33 +3565,24 @@ void MmcMetaManager::SummarizeDrainKeys(const std::vector<DrainBlobTask> &blobTa
         keyOutcome[task.keyIdx] = std::max(keyOutcome[task.keyIdx], outcome);
     }
 
-    /* key 级汇总：successful/skipped/failed/oom/cancelled 构成 totalKeys 的一次划分
+    /* key 级汇总：successful/evicted/skipped/failed/oom/cancelled 构成 totalKeys 的一次划分
        （多副本已按"最严重一档"收敛到 keyOutcome，因此这里每个 key 只计一次） */
-    for (size_t i = 0; i < keyOutcome.size(); ++i) {
-        switch (keyOutcome[i]) {
-            case DRAIN_KEY_PLANNED:
-            case DRAIN_KEY_SKIPPED:
-                stats.skippedKeys++;
-                break;
-            case DRAIN_KEY_FAILED:
-                stats.failedKeys++;
-                break;
-            case DRAIN_KEY_OOM:
-                stats.oomKeys++;
-                break;
-            case DRAIN_KEY_CANCELLED:
-                stats.cancelledKeys++;
-                break;
-            case DRAIN_KEY_SUCCESS:
-                stats.successfulKeys++;
-                break;
-        }
+    std::array<uint64_t, DRAIN_KEY_CANCELLED + 1> counts{};
+    for (auto outcome : keyOutcome) {
+        ++counts[outcome];
     }
+    stats.successfulKeys.store(counts[DRAIN_KEY_SUCCESS]);
+    stats.evictedKeys.store(counts[DRAIN_KEY_EVICTED]);
+    stats.skippedKeys.store(counts[DRAIN_KEY_PLANNED] + counts[DRAIN_KEY_SKIPPED]);
+    stats.failedKeys.store(counts[DRAIN_KEY_FAILED]);
+    stats.oomKeys.store(counts[DRAIN_KEY_OOM]);
+    stats.cancelledKeys.store(counts[DRAIN_KEY_CANCELLED]);
 }
 
-void MmcMetaManager::EvictForDrainRetry(const std::vector<DrainBlobTask *> &pending,
-                                        const DrainTargetsByMedia &dstByMedia, const MmcDrainStats &stats, size_t round,
-                                        std::array<bool, MEDIA_NONE> &finalRetry)
+std::unordered_set<std::string> MmcMetaManager::EvictForDrainRetry(const std::vector<DrainBlobTask *> &pending,
+                                                                   const DrainTargetsByMedia &dstByMedia,
+                                                                   const MmcDrainStats &stats, size_t round,
+                                                                   std::array<bool, MEDIA_NONE> &finalRetry)
 {
     // 水位淘汰可能正在线程池排队。限时等待单飞标志，避免 Drain 占住线程无限等待。
     constexpr auto waitLimit = std::chrono::seconds(1);
@@ -3607,12 +3599,13 @@ void MmcMetaManager::EvictForDrainRetry(const std::vector<DrainBlobTask *> &pend
     }
     if (!acquiredEviction) {
         if (stats.cancelRequested.load()) {
-            return;
+            return {};
         }
         MMC_LOG_INFO("drain: force eviction busy, last retry, drainId=" << stats.id << ", round=" << round);
         finalRetry[MEDIA_HBM] = finalRetry[MEDIA_DRAM] = true;
-        return;
+        return {};
     }
+    std::unordered_set<std::string> removedKeys;
     DrainEvictionGuard flagGuard{evictCheck_};
     for (const auto media : {MEDIA_HBM, MEDIA_DRAM}) {
         uint64_t oomBytes = 0;
@@ -3626,11 +3619,26 @@ void MmcMetaManager::EvictForDrainRetry(const std::vector<DrainBlobTask *> &pend
         }
         const uint64_t headroom = static_cast<uint64_t>(std::ceil(oomBytes * kDrainOomHeadroomRatio));
         const uint64_t targetBytes = oomBytes + std::min(headroom, UINT64_MAX - oomBytes);
-        const auto released = ForceEvictForDrain(media, dstByMedia.at(media), targetBytes, stats);
+        auto released = ForceEvictForDrain(media, dstByMedia.at(media), targetBytes, stats);
         MMC_LOG_INFO("drain: drainId=" << stats.id << ", round=" << round << ", media=" << media
                                        << ", oomBytes=" << oomBytes << ", targetBytes=" << targetBytes
                                        << ", releasedKeys=" << released.keys << ", releasedBytes=" << released.bytes);
         finalRetry[media] = (released.keys == 0);
+        removedKeys.merge(released.removedKeys);
+    }
+    return removedKeys;
+}
+
+void MmcMetaManager::MarkEvictedDrainKeys(std::vector<DrainBlobTask> &blobTasks,
+                                          const std::unordered_set<std::string> &removedKeys)
+{
+    if (removedKeys.empty()) {
+        return;
+    }
+    for (auto &task : blobTasks) {
+        if (task.outcome == DRAIN_KEY_SUCCESS && removedKeys.count(task.key) != 0) {
+            task.outcome = DRAIN_KEY_EVICTED;
+        }
     }
 }
 
@@ -3669,7 +3677,8 @@ Result MmcMetaManager::RunDrainRounds(std::vector<DrainBlobTask> &blobTasks, con
         if (pending.empty() || stats.cancelRequested.load()) {
             break;
         }
-        EvictForDrainRetry(pending, dstByMedia, stats, round, finalRetry);
+        const auto removedKeys = EvictForDrainRetry(pending, dstByMedia, stats, round, finalRetry);
+        MarkEvictedDrainKeys(blobTasks, removedKeys);
     }
     return MMC_OK;
 }
@@ -3721,12 +3730,12 @@ Result MmcMetaManager::Drain(const std::vector<uint32_t> &dstRanks, const std::v
         // 统计口径与正常结束一致，仍然打印完整收尾日志，只是状态记为 CANCELLED
         MMC_LOG_INFO("drain: cancelled by request, remaining tasks are left on source ranks");
     }
-    MMC_LOG_INFO("drain: done, keys=" << stats->totalKeys.load() << "(successful=" << stats->successfulKeys.load()
-                                      << ", skipped=" << stats->skippedKeys.load()
-                                      << ", failed=" << stats->failedKeys.load() << ", oom=" << stats->oomKeys.load()
-                                      << "), blobs=" << stats->totalBlobs.load() << ", movedBlobs="
-                                      << stats->movedBlobs.load() << ", bytes=" << stats->movedBytes.load()
-                                      << ", cancelled=" << (cancelled ? 1 : 0));
+    MMC_LOG_INFO(
+        "drain: done, keys=" << stats->totalKeys.load() << "(successful=" << stats->successfulKeys.load()
+                             << ", evicted=" << stats->evictedKeys.load() << ", skipped=" << stats->skippedKeys.load()
+                             << ", failed=" << stats->failedKeys.load() << ", oom=" << stats->oomKeys.load()
+                             << "), blobs=" << stats->totalBlobs.load() << ", movedBlobs=" << stats->movedBlobs.load()
+                             << ", bytes=" << stats->movedBytes.load() << ", cancelled=" << (cancelled ? 1 : 0));
     // 迁移"跑完"即成功：失败/跳过数由 stats 带回（failed_keys/oom_keys），不把 HTTP 层变成错误响应，
     // 否则调用方拿不到统计，无法判断是容量不足还是结构性错误
     stats->status.store(cancelled ? MmcDrainStats::CANCELLED : MmcDrainStats::DONE);

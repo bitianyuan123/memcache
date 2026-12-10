@@ -167,7 +167,7 @@ ock.mmc.meta_service.config_store_url = tcp://<P0_node_ip>:6000
 ## IP 需要修改为MetaService启动节点IP
 
 ## HTTP service url
-ock.mmc.meta_service.metrics_url = http://<P0_node_ip>:8000      
+ock.mmc.meta_service.metrics_url = http://<P0_node_ip>:8000
 ## IP 需要修改为MetaService启动节点IP
 
 ## Log level: debug, info, warn, error
@@ -182,12 +182,12 @@ ock.mmc.log_level = info
 ```
 ## Meta service start-up url
 ## Keep consistent with the same name configuration in mmc-meta.conf
-ock.mmc.meta_service_url = tcp://<P0_node_ip>:5000                      
+ock.mmc.meta_service_url = tcp://<P0_node_ip>:5000
 ## 配置为MetaService启动节点IP
 
 ## Config store url
 ## Keep consistent with the same name configuration in mmc-meta.conf
-ock.mmc.local_service.config_store_url = tcp://<P0_node_ip>:6000         
+ock.mmc.local_service.config_store_url = tcp://<P0_node_ip>:6000
 ## 配置为MetaService启动节点IP
 
 ## Log level: debug, info, warn, error
@@ -197,11 +197,11 @@ ock.mmc.log_level = info
 ock.mmc.local_service.world_size = 256
 
 ## Data transfer protocol options
-ock.mmc.local_service.protocol = device_urma                          
+ock.mmc.local_service.protocol = device_urma
 ## A5设备使用device_urma
 
 ## DRAM space usage
-ock.mmc.local_service.dram.size = 128GB                                
+ock.mmc.local_service.dram.size = 128GB
 ```
 
 注意：其中2处 127.0.0.1 需改为启动meta_service服务节点IP

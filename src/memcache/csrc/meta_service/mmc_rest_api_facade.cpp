@@ -785,6 +785,7 @@ nlohmann::json DrainStatsToJson(const ock::mmc::MmcDrainStats &stats)
     item["status"] = DrainStatusToString(stats.status.load());
     item["total_keys"] = stats.totalKeys.load();
     item["successful_keys"] = stats.successfulKeys.load();
+    item["evicted_keys"] = stats.evictedKeys.load();
     item["skipped_keys"] = stats.skippedKeys.load();
     item["failed_keys"] = stats.failedKeys.load();
     item["cancelled_keys"] = stats.cancelledKeys.load();

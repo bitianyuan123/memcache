@@ -2961,8 +2961,34 @@ TEST_F(TestMmcMetaManager, DrainReclaimsExpiredReadLeaseWithoutReadFinish)
     const auto released = EvictDramForDrain(manager, SIZE_32K);
     EXPECT_EQ(released.keys, 1U);
     EXPECT_EQ(released.bytes, SIZE_32K);
+    EXPECT_EQ(released.removedKeys, std::unordered_set<std::string>{key});
     EXPECT_EQ(manager->ExistKey(key), MMC_UNMATCHED_KEY);
     EXPECT_EQ(GlobalAllocator(manager)->GetLocFreeSummary(loc).first, 2 * SIZE_32K);
+    manager->Stop();
+}
+
+// Freeing a DRAM copy leaves the key available through its SSD copy.
+TEST_F(TestMmcMetaManager, DrainEvictionWithRemainingReplicaDoesNotReportRemovedKey)
+{
+    const MmcLocation loc{0, MEDIA_DRAM};
+    const std::string key = "drain-multiple-copies";
+    auto manager = MmcMakeRef<MmcMetaManager>(0, 100U, 60U);
+    ASSERT_EQ(manager->Start(), MMC_OK);
+    std::vector<std::pair<std::string, MmcMemBlobDesc>> blobMap;
+    ASSERT_EQ(manager->Mount(loc, {0, SIZE_32K}, blobMap), MMC_OK);
+    MmcMemMetaDesc desc;
+    ASSERT_EQ(manager->Alloc(key, {SIZE_32K, 1, MEDIA_DRAM, {0}, ALLOC_FORCE_BY_RANK}, 1, 0, desc), MMC_OK);
+    ASSERT_EQ(manager->UpdateState(key, loc, MMC_WRITE_OK, 1), MMC_OK);
+    MmcMemObjMetaPtr obj;
+    ASSERT_EQ(MetaContainer(manager)->Get(key, obj), MMC_OK);
+    {
+        std::lock_guard<std::mutex> lock(obj->Mutex());
+        ASSERT_EQ(obj->AddBlob(MmcMakeRef<MmcMemBlob>(0, 0, SIZE_32K, MEDIA_SSD, READABLE, SIZE_32K)), MMC_OK);
+    }
+    const auto released = EvictDramForDrain(manager, SIZE_32K);
+    EXPECT_EQ(released.bytes, SIZE_32K);
+    EXPECT_TRUE(released.removedKeys.empty());
+    EXPECT_EQ(manager->ExistKey(key), MMC_OK);
     manager->Stop();
 }
 

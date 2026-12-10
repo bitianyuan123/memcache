@@ -136,7 +136,7 @@ POST /api/v1/drain_jobs/cancel → MmcRestApiFacade::CancelDrainJob → 设置�
 
 提交日志记录源标签、源和目标 rank 数量及请求并发度。迁移开始后记录快照 key 和 Blob 数，结束时记录迁移结果。目标分配空间不足时，单 Blob 重试记录 WARN。每轮 INFO 记录任务 ID、轮次、迁移成功和 OOM 的 Blob 数、OOM 字节数、淘汰 key 数和实际释放的分配字节数。查询统计将耗尽的 key 计入 `oom_keys`。
 
-`total_keys` 和 `total_blobs` 在计划完成后确定，`moved_blobs`、`moved_bytes` 在执行中更新。正常完成或取消后，key 级结果将每个计划 key 计入一类。若取消使任一副本未执行首次迁移或后续 OOM 重试，该 key 计入 `cancelled_keys`，已搬完的 Blob 仍计入搬迁量。其余 key 按 OOM、其他失败、跳过、成功的顺序归类。
+`total_keys` 和 `total_blobs` 在计划完成后确定，`moved_blobs`、`moved_bytes` 在执行中更新。正常完成或取消后，key 级结果将每个计划 key 计入一类。若取消使任一副本未执行首次迁移或后续 OOM 重试，该 key 计入 `cancelled_keys`，已搬完的 Blob 仍计入搬迁量。其余 key 按 OOM、其他失败、跳过、搬入后被淘汰、成功的顺序归类。按 key 名匹配本次任务已搬成功的 key 和每轮 OOM 重试从容器删除的 key。计划副本均已搬成功、随后被整键淘汰的计入 `evicted_keys`，每个 key 只计一次。仅释放部分副本时，key 仍保留；`moved_blobs` 和 `moved_bytes` 仍包含已经完成的搬运。
 
 # 8. 性能
 

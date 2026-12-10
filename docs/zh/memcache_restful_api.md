@@ -1375,7 +1375,8 @@ curl "http://127.0.0.1:8000/api/v1/drain_jobs/query"
   "drain_id": "3f2a9c1d-7b4e-4a51-9c02-8d1f6e5b0a73",
   "status": "done",
   "total_keys": 8,
-  "successful_keys": 8,
+  "successful_keys": 7,
+  "evicted_keys": 1,
   "skipped_keys": 0,
   "failed_keys": 0,
   "oom_keys": 0,
@@ -1408,7 +1409,8 @@ curl "http://127.0.0.1:8000/api/v1/drain_jobs/query"
       "drain_id": "3f2a9c1d-7b4e-4a51-9c02-8d1f6e5b0a73",
       "status": "done",
       "total_keys": 8,
-      "successful_keys": 8,
+      "successful_keys": 7,
+      "evicted_keys": 1,
       "skipped_keys": 0,
       "failed_keys": 0,
       "oom_keys": 0,
@@ -1443,7 +1445,8 @@ curl "http://127.0.0.1:8000/api/v1/drain_jobs/query"
 | `status` | `submitted` 为排队或执行中，`done` 为迁移流程结束，`failed` 为任务级失败，`cancelled` 为取消结束 | `MmcDrainStats::status` |
 | `total_keys` / `total_blobs` | 计划迁移的 key 和 Blob 数，仅统计源上的 HBM/DRAM 副本 | 快照和迁移计划 |
 | `moved_blobs` / `moved_bytes` | 已成功搬迁的 Blob 数和字节数，执行中可查询 | 迁移进度 |
-| `successful_keys` | 计划副本均已迁移的 key 数 | 结束时汇总 |
+| `successful_keys` | 计划副本均已迁移，且此后未被本任务的 OOM 重试整键删除的 key 数 | 结束时汇总 |
+| `evicted_keys` | 计划副本均已迁移，随后被本任务的 OOM 重试整键删除的 key 数。释放部分副本后 key 仍存在时，不计入此项。每个 key 只计一次，已搬运的 Blob 和字节仍计入搬迁量 | 结束时汇总 |
 | `skipped_keys` | 源副本在迁移时已消失等跳过情况 | 结束时汇总 |
 | `failed_keys` | 非空间不足引起的失败，例如无可用目标或拷贝失败 | 结束时汇总 |
 | `oom_keys` | 目标空间不足，按 LRU 在目标与 draining rank 上释放冷副本并重试后，仍因空间不足未迁移的 key 数 | 结束时汇总 |

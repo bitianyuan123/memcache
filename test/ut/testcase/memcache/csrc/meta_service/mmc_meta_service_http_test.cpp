@@ -1391,9 +1391,10 @@ TEST_F(MmcMetaServiceHttpTest, DrainJob_MovesKeyAndQueryReturnsStats)
     const uint64_t totalBlobs = result.at("total_blobs").get<uint64_t>();
     EXPECT_GE(totalKeys, static_cast<uint64_t>(1));
     EXPECT_GE(totalBlobs, totalKeys); // 一个 key 至少一份源副本
-    // key 级结果构成一次划分：successful + skipped + failed + oom == total_keys
+    // Each planned key contributes to exactly one final outcome.
     EXPECT_EQ(result.at("successful_keys").get<uint64_t>() + result.at("skipped_keys").get<uint64_t>() +
-                  result.at("failed_keys").get<uint64_t>() + result.at("oom_keys").get<uint64_t>(),
+                  result.at("failed_keys").get<uint64_t>() + result.at("oom_keys").get<uint64_t>() +
+                  result.at("evicted_keys").get<uint64_t>() + result.at("cancelled_keys").get<uint64_t>(),
               totalKeys);
     // blob 级：成功搬迁的 blob 数不超过计划搬迁数（一个 task 搬一个 blob）
     EXPECT_LE(result.at("moved_blobs").get<uint64_t>(), totalBlobs);
@@ -1457,6 +1458,7 @@ TEST_F(MmcMetaServiceHttpTest, DrainRetriesOomBlobsInLruOrder)
         std::this_thread::sleep_for(std::chrono::milliseconds(kHttpWaitIntervalMs));
     }
     ASSERT_EQ(stats->status.load(), MmcDrainStats::DONE);
+    EXPECT_EQ(stats->evictedKeys.load(), 0U);    // Cold source and resident target were never moved.
     EXPECT_EQ(stats->successfulKeys.load(), 2U); // warm-source 和夹具预置的 HBM key
     EXPECT_EQ(stats->movedBlobs.load(), 2U);
     EXPECT_EQ(stats->skippedKeys.load(), 1U);
@@ -1467,6 +1469,50 @@ TEST_F(MmcMetaServiceHttpTest, DrainRetriesOomBlobsInLruOrder)
     EXPECT_EQ(metaManager_->ExistKey("warm-target"), MMC_OK);
     EXPECT_EQ(metaManager_->ExistKey("outside-1"), MMC_OK);
     EXPECT_EQ(metaManager_->ExistKey("outside-2"), MMC_OK);
+}
+
+// A fills the target, then the OOM retry for B evicts the copy of A just moved by this Drain.
+TEST_F(MmcMetaServiceHttpTest, DrainCountsMovedThenEvictedKey)
+{
+    constexpr uint32_t src = 1;
+    constexpr uint32_t dst = 2;
+    constexpr uint16_t highWatermark = 100;
+    constexpr uint64_t sizeA = SIZE_32K;
+    constexpr uint64_t sizeB = SIZE_32K / 2;
+    ASSERT_EQ(metaManager_->UpdateConfig(0, highWatermark, kHttpEvictThresholdLow), MMC_OK);
+    std::vector<std::pair<std::string, MmcMemBlobDesc>> blobMap;
+    ASSERT_EQ(metaManager_->Mount({{src, MEDIA_DRAM}, {dst, MEDIA_DRAM}}, {{0, kHttpSegmentCapacityBytes}, {0, sizeA}},
+                                  blobMap, {}),
+              MMC_OK);
+    // CollectDrainTasks groups keys in lexical order. One worker moves the older A first.
+    for (const auto &[key, bytes] : std::vector<std::pair<std::string, uint64_t>>{{"A", sizeA}, {"B", sizeB}}) {
+        const auto id = GenerateOperateId(src);
+        MmcMemMetaDesc desc;
+        ASSERT_EQ(metaManager_->Alloc(key, {bytes, 1, MEDIA_DRAM, {src}, ALLOC_FORCE_BY_RANK}, id, 0, desc), MMC_OK);
+        ASSERT_EQ(metaManager_->UpdateState(key, {src, MEDIA_DRAM}, MMC_WRITE_OK, id), MMC_OK);
+    }
+    auto client = MmcMakeRef<MetaNetClient>(metaServiceConfig_.discoveryURL, "drainTarget");
+    NetEngineOptions options;
+    options.name = "drainTarget";
+    options.threadCount = 2;
+    options.rankId = dst;
+    options.startListener = false;
+    options.tlsOption.tlsEnable = false;
+    client->RegisterRetryHandler(
+        nullptr, nullptr, [](const std::string &, const MmcMemBlobDesc &, const MmcMemBlobDesc &) { return MMC_OK; });
+    ASSERT_EQ(client->Start(options), MMC_OK);
+    ASSERT_EQ(client->Connect(metaServiceConfig_.discoveryURL), MMC_OK);
+
+    auto stats = std::make_shared<MmcDrainStats>();
+    ASSERT_EQ(metaManager_->Drain({dst}, {src}, 1, stats), MMC_OK);
+    EXPECT_EQ(stats->status.load(), MmcDrainStats::DONE);
+    EXPECT_EQ(stats->totalKeys.load(), 2U);
+    EXPECT_EQ(stats->successfulKeys.load(), 1U);
+    EXPECT_EQ(stats->evictedKeys.load(), 1U);
+    EXPECT_EQ(stats->movedBlobs.load(), 2U);
+    EXPECT_EQ(stats->movedBytes.load(), sizeA + sizeB);
+    EXPECT_NE(metaManager_->ExistKey("A"), MMC_OK);
+    EXPECT_EQ(metaManager_->ExistKey("B"), MMC_OK);
 }
 
 // 省略目标时使用剩余 rank。源和满目标的副本都有租约时，应结束重试并保留两个副本。

@@ -49,11 +49,11 @@ struct BatchStorageStatRequest;
  * @brief drain 统计
  *
  *        口径分两级：
- *        - key 级（totalKeys / successfulKeys / skippedKeys / failedKeys / oomKeys）：
+ *        - key 级（totalKeys / successfulKeys / evictedKeys / skippedKeys / failedKeys / oomKeys）：
  *          统计对象是"计划迁移的 key"（源 rank 上有 HBM/DRAM 副本的 key，不含只有 SSD 副本的 key），
- *          且四个结果字段构成一次划分：successful + skipped + failed + oom + cancelled == totalKeys。
+ *          结果字段构成一次划分：successful + evicted + skipped + failed + oom + cancelled == totalKeys。
  *          一个 key 有多份源副本时，任一副本出现更严重的结果就按最严重的一类计一次
- *          （严重度：oom > failed > skipped > successful）。
+ *          （严重度：cancelled > oom > failed > skipped > evicted > successful）。
  *        - blob 级（totalBlobs / movedBlobs / movedBytes）：统计对象是"要搬的 blob"，
  *          即 key 在源 rank 上的 HBM/DRAM 副本；一次迁移操作（一个 task）只搬一个 blob。
  *          因此 totalBlobs = Σ_keys(该 key 在源 rank 上的 HBM/DRAM 副本数)，
@@ -90,6 +90,7 @@ struct MmcDrainStats {
 
     /* ---- 结束时一次性收集（worker 全部 join 后由主线程汇总，迁移过程中恒为 0） ---- */
     std::atomic<uint64_t> successfulKeys{0}; /* 源上的副本已全部迁到目标、且目标副本可读 */
+    std::atomic<uint64_t> evictedKeys{0};    /* 原本迁移成功，随后被本任务的 OOM 重试整键淘汰 */
     std::atomic<uint64_t> skippedKeys{0}; /* 计划迁移但合理放弃：迁移时 key 在源侧已找不到（被删除/后台清掉） */
     std::atomic<uint64_t> failedKeys{0};    /* 迁移失败（-3016 之外的原因，例如拷贝 RPC 失败） */
     std::atomic<uint64_t> cancelledKeys{0}; /* 被取消的 key 数 */
@@ -97,8 +98,8 @@ struct MmcDrainStats {
 
     void Reset()
     {
-        for (auto *field : {&totalKeys, &successfulKeys, &skippedKeys, &failedKeys, &oomKeys, &cancelledKeys,
-                            &totalBlobs, &movedBlobs, &movedBytes}) {
+        for (auto *field : {&totalKeys, &successfulKeys, &evictedKeys, &skippedKeys, &failedKeys, &oomKeys,
+                            &cancelledKeys, &totalBlobs, &movedBlobs, &movedBytes}) {
             field->store(0, std::memory_order_relaxed);
         }
         status.store(SUBMITTED, std::memory_order_relaxed);
@@ -263,6 +264,7 @@ struct RewarmCtx {
 enum DrainKeyOutcome : uint8_t {
     DRAIN_KEY_PLANNED = 0,
     DRAIN_KEY_SUCCESS,   /* 源副本已全部迁到目标且目标副本可读 */
+    DRAIN_KEY_EVICTED,   /* 迁移成功后整个 key 被本任务的重试淘汰 */
     DRAIN_KEY_SKIPPED,   /* 计划迁移但合理放弃：迁移时 key 在源侧已找不到 */
     DRAIN_KEY_FAILED,    /* 迁移失败（-3016 之外的原因） */
     DRAIN_KEY_OOM,       /* 目标空间不足(-3016)、换目标重试耗尽 */
@@ -280,8 +282,18 @@ struct DrainBlobTask {
 using DrainTargetsByMedia = std::map<uint16_t, std::vector<uint32_t>>;
 
 struct DrainEvictionResult {
+    std::unordered_set<std::string> removedKeys; // 本轮实际从容器删除的 key；释放部分副本时不计入。
     size_t keys{0};
     uint64_t bytes{0};
+
+    void RecordRelease(const std::string &key, uint64_t releasedBytes, bool keyRemoved)
+    {
+        ++keys;
+        bytes += releasedBytes;
+        if (keyRemoved) {
+            removedKeys.insert(key);
+        }
+    }
 };
 
 class MmcMetaManager : public MmcReferable {
@@ -1059,8 +1071,10 @@ private:
      * @param round      [in] 当前轮次，用于进度日志
      * @param finalRetry [in,out] 标记释放量为零或等待超时的介质只再重试一轮
      */
-    void EvictForDrainRetry(const std::vector<DrainBlobTask *> &pending, const DrainTargetsByMedia &dstByMedia,
-                            const MmcDrainStats &stats, size_t round, std::array<bool, MEDIA_NONE> &finalRetry);
+    std::unordered_set<std::string> EvictForDrainRetry(const std::vector<DrainBlobTask *> &pending,
+                                                       const DrainTargetsByMedia &dstByMedia,
+                                                       const MmcDrainStats &stats, size_t round,
+                                                       std::array<bool, MEDIA_NONE> &finalRetry);
 
     /**
      * @brief 逐轮执行 Blob 迁移任务，遇到 OOM 时按全局 LRU 淘汰冷副本，再重试本轮因 OOM 失败的任务。
@@ -1075,9 +1089,17 @@ private:
                           uint32_t concurrency, MmcDrainStats &stats);
 
     /**
+     * @brief 每轮 OOM 重试淘汰后，将已迁移成功且 key 在本轮被整键删除的源端任务标记为 DRAIN_KEY_EVICTED。
+     * @param blobTasks   [in,out] 本次 Drain 的源端迁移任务及其结果
+     * @param removedKeys [in] 本轮淘汰从容器中整键删除的 key 集合
+     */
+    static void MarkEvictedDrainKeys(std::vector<DrainBlobTask> &blobTasks,
+                                     const std::unordered_set<std::string> &removedKeys);
+
+    /**
      * @brief 将同一个 key 的各副本结果按严重度归并，每个快照 key 只计入一类。
      * @param blobTasks [in] 快照中的全部 Blob 任务及其最终结果
-     * @param stats     [in,out] 读取快照 key 数，汇总成功、跳过、失败、OOM 和取消的 key 数
+     * @param stats     [in,out] 读取快照 key 数，汇总成功、整键淘汰、跳过、失败、OOM 和取消的 key 数
      */
     static void SummarizeDrainKeys(const std::vector<DrainBlobTask> &blobTasks, MmcDrainStats &stats);
 
@@ -1097,9 +1119,10 @@ private:
      * @param key   [in] 待淘汰的 key
      * @param media [in] 副本所在介质
      * @param ranks [in] 允许释放副本的 rank 集合
-     * @return 实际释放的分配字节数，未释放时返回 0
+     * @return 实际释放的字节数，以及是否从容器中删除了整个 key
      */
-    uint64_t ReleaseKeyForDrain(const std::string &key, MediaType media, const std::unordered_set<uint32_t> &ranks);
+    std::pair<uint64_t, bool> ReleaseKeyForDrain(const std::string &key, MediaType media,
+                                                 const std::unordered_set<uint32_t> &ranks);
 
     /**
      * @brief 单个介质上的碎片整理式淘汰（异步任务内执行）：对同步检测传入的
