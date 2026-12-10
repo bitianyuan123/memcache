@@ -13,7 +13,7 @@ concurrency:
 on:
   pull_request:
     types: [open, update, reopen]
-    branches: [master, release/*]
+    branches: [master]
   pr_comment:
     types: [ created ]
     keyword: '^(?:\/)?compile*'
